@@ -61,6 +61,11 @@ export function sanitizeSupabaseKey(key: string | undefined): string {
   if (!key || typeof key !== 'string') return DEFAULT_SUPABASE_ANON_KEY;
   const trimmed = key.trim();
 
+  // Support modern Supabase Publishable & Secret API keys (sb_publishable_* / sb_secret_*)
+  if ((trimmed.startsWith('sb_publishable_') || trimmed.startsWith('sb_secret_')) && trimmed.length > 20 && !/\s/.test(trimmed)) {
+    return trimmed;
+  }
+
   const isValidJwtForNewProject = (jwtString: string): boolean => {
     const parts = jwtString.split('.');
     if (parts.length !== 3) return false;
@@ -111,7 +116,11 @@ export function sanitizeSupabaseKey(key: string | undefined): string {
 }
 
 const rawSupabaseUrl = import.meta.env.VITE_SUPABASE_URL || DEFAULT_SUPABASE_URL;
-const rawSupabaseAnonKey = import.meta.env.VITE_SUPABASE_ANON_KEY || DEFAULT_SUPABASE_ANON_KEY;
+const rawSupabaseAnonKey =
+  import.meta.env.VITE_SUPABASE_ANON_KEY ||
+  import.meta.env.VITE_SUPABASE_PUBLISHABLE_DEFAULT_KEY ||
+  import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY ||
+  DEFAULT_SUPABASE_ANON_KEY;
 
 export const supabaseUrl = sanitizeSupabaseUrl(rawSupabaseUrl);
 export const supabaseAnonKey = sanitizeSupabaseKey(rawSupabaseAnonKey);

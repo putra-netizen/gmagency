@@ -8,6 +8,8 @@ if (!fs.existsSync('.env')) {
   let envContent = '';
   if (process.env.VITE_SUPABASE_URL) envContent += `VITE_SUPABASE_URL=${process.env.VITE_SUPABASE_URL}\n`;
   if (process.env.VITE_SUPABASE_ANON_KEY) envContent += `VITE_SUPABASE_ANON_KEY=${process.env.VITE_SUPABASE_ANON_KEY}\n`;
+  if (process.env.VITE_SUPABASE_PUBLISHABLE_DEFAULT_KEY) envContent += `VITE_SUPABASE_PUBLISHABLE_DEFAULT_KEY=${process.env.VITE_SUPABASE_PUBLISHABLE_DEFAULT_KEY}\n`;
+  if (process.env.VITE_SUPABASE_PUBLISHABLE_KEY) envContent += `VITE_SUPABASE_PUBLISHABLE_KEY=${process.env.VITE_SUPABASE_PUBLISHABLE_KEY}\n`;
   if (process.env.GEMINI_API_KEY) envContent += `GEMINI_API_KEY=${process.env.GEMINI_API_KEY}\n`;
   if (process.env.APP_URL) envContent += `APP_URL=${process.env.APP_URL}\n`;
   
@@ -48,6 +50,10 @@ function sanitizeSupabaseUrl(url: string | undefined): string {
 function sanitizeSupabaseKey(key: string | undefined): string {
   if (!key || typeof key !== 'string') return DEFAULT_SUPABASE_ANON_KEY;
   const trimmed = key.trim();
+
+  if ((trimmed.startsWith('sb_publishable_') || trimmed.startsWith('sb_secret_')) && trimmed.length > 20 && !/\s/.test(trimmed)) {
+    return trimmed;
+  }
 
   const isValidJwtForNewProject = (jwtString: string): boolean => {
     const parts = jwtString.split('.');
@@ -96,7 +102,13 @@ function sanitizeSupabaseKey(key: string | undefined): string {
 }
 
 const rawSupabaseUrl = process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || DEFAULT_SUPABASE_URL;
-const rawSupabaseKey = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.VITE_SUPABASE_ANON_KEY || DEFAULT_SUPABASE_ANON_KEY;
+const rawSupabaseKey =
+  process.env.SUPABASE_SECRET_KEY ||
+  process.env.SUPABASE_SERVICE_ROLE_KEY ||
+  process.env.VITE_SUPABASE_ANON_KEY ||
+  process.env.VITE_SUPABASE_PUBLISHABLE_DEFAULT_KEY ||
+  process.env.VITE_SUPABASE_PUBLISHABLE_KEY ||
+  DEFAULT_SUPABASE_ANON_KEY;
 
 const supabaseUrl = sanitizeSupabaseUrl(rawSupabaseUrl);
 const supabaseAnonKey = sanitizeSupabaseKey(rawSupabaseKey);
