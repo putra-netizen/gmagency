@@ -26,7 +26,15 @@ import { createServer as createViteServer } from 'vite';
 import { INITIAL_PRODUCTS } from './src/data/initialProducts';
 import { Order, Product, PaymentStatus, MapsReview, ShopeeOrder } from './src/types';
 import { createClient } from '@supabase/supabase-js';
-import { loginHandler, meHandler, requireAuth, requireRole, saveAuthOverride, getSlotIndicatorName } from './server/auth';
+import { loginHandler, meHandler, requireAuth, requireRole, saveAuthOverride, getSlotIndicatorName, AuthenticatedRequest } from './server/auth';
+import {
+  createSupabaseImportAdapter,
+  generateImportPreview,
+  executeConfirmImport,
+  isAllowedGoogleSheetUrl,
+  isSosmedRow,
+  parseFlexibleWibDate,
+} from './server/reportSosmedImport';
 
 const DEFAULT_SUPABASE_URL = 'https://bqzeriisoekksdkceciy.supabase.co';
 const DEFAULT_SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImJxemVyaWlzb2Vra3Nka2NlY2l5Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTAwNzA0MTksImV4cCI6MjEwNTY0NjQxOX0.B697OaqSHOgp5Lrrme9HoZC2TmKLnonhVgW0uPjTWmg';
@@ -1923,10 +1931,105 @@ function parseServerCsvToRecords(csvText: string): Record<string, string>[] {
   return results;
 }
 
+// 5.1 REPORT SOSMED PREVIEW & IDEMPOTENT CONFIRM IMPORT (SUPABASE + gm_pay_order_status)
+app.post('/api/imports/report-sosmed/preview', requireRole('admin', 'adminshp'), async (req: AuthenticatedRequest, res) => {
+  try {
+    const body = req.body || {};
+    const sourceType = body.sourceType === 'sheet_url' || body.sourceType === 'paste' ? body.sourceType : 'csv';
+    const sheetUrl = typeof body.sheetUrl === 'string' ? body.sheetUrl.trim() : '';
+
+    if (sourceType === 'sheet_url' && !isAllowedGoogleSheetUrl(sheetUrl)) {
+      return res.status(400).json({
+        success: false,
+        error: 'URL Spreadsheet tidak valid atau tidak diizinkan. Gunakan link HTTPS docs.google.com atau script.google.com.',
+      });
+    }
+
+    const adapter = createSupabaseImportAdapter();
+    const preview = await generateImportPreview(adapter, {
+      sourceType,
+      sheetUrl,
+      tabName: body.tabName === 'KELOLADATA' || body.tabName === 'shopee_orders' ? body.tabName : 'auto',
+      csvText: typeof body.csvText === 'string' ? body.csvText : '',
+      sourceName: sanitizeText(body.sourceName || (sourceType === 'paste' ? 'paste-csv' : 'upload-csv'), 200),
+      defaultDate: typeof body.defaultDate === 'string' ? body.defaultDate.trim() : undefined,
+      orderTypeFilter:
+        body.orderTypeFilter === 'SPAM_WA' || body.orderTypeFilter === 'ALL'
+          ? body.orderTypeFilter
+          : 'REPORT_ALL_SOSMED',
+      targetWibDate: typeof body.targetWibDate === 'string' && body.targetWibDate.trim() ? body.targetWibDate.trim() : undefined,
+    });
+
+    return res.json(preview);
+  } catch (err: any) {
+    console.error('Report Sosmed preview error:', err);
+    return res.status(400).json({
+      success: false,
+      error: err?.message || 'Gagal membuat pratinjau impor Report Sosmed.',
+    });
+  }
+});
+
+app.post('/api/imports/report-sosmed/confirm', requireRole('admin', 'adminshp'), async (req: AuthenticatedRequest, res) => {
+  try {
+    const body = req.body || {};
+    const sourceType = body.sourceType === 'sheet_url' || body.sourceType === 'paste' ? body.sourceType : 'csv';
+    const sheetUrl = typeof body.sheetUrl === 'string' ? body.sheetUrl.trim() : '';
+
+    if (sourceType === 'sheet_url' && !isAllowedGoogleSheetUrl(sheetUrl)) {
+      return res.status(400).json({
+        success: false,
+        error: 'URL Spreadsheet tidak valid atau tidak diizinkan.',
+      });
+    }
+
+    const selectedRowKeys = Array.isArray(body.selectedRowKeys) ? body.selectedRowKeys : [];
+    const allowDoubtfulOverrides = Array.isArray(body.allowDoubtfulOverrides) ? body.allowDoubtfulOverrides : [];
+
+    const adapter = createSupabaseImportAdapter();
+    const result = await executeConfirmImport(adapter, {
+      sourceType,
+      sheetUrl,
+      tabName: body.tabName === 'KELOLADATA' || body.tabName === 'shopee_orders' ? body.tabName : 'auto',
+      csvText: typeof body.csvText === 'string' ? body.csvText : '',
+      sourceName: sanitizeText(body.sourceName || (sourceType === 'paste' ? 'paste-csv' : 'upload-csv'), 200),
+      defaultDate: typeof body.defaultDate === 'string' ? body.defaultDate.trim() : undefined,
+      orderTypeFilter:
+        body.orderTypeFilter === 'SPAM_WA' || body.orderTypeFilter === 'ALL'
+          ? body.orderTypeFilter
+          : 'REPORT_ALL_SOSMED',
+      targetWibDate: typeof body.targetWibDate === 'string' && body.targetWibDate.trim() ? body.targetWibDate.trim() : undefined,
+      selectedRowKeys,
+      allowDoubtfulOverrides,
+      confirmedBy: req.user?.inputer || req.user?.username || 'admin',
+    });
+
+    if (!result.success) {
+      return res.status(result.failedCount > 0 || !adapter.hasSecretKey() ? 500 : 400).json(result);
+    }
+
+    return res.json(result);
+  } catch (err: any) {
+    console.error('Report Sosmed confirm error:', err);
+    return res.status(500).json({
+      success: false,
+      importedCount: 0,
+      skippedCount: 0,
+      blockedCount: 0,
+      failedCount: 1,
+      results: [],
+      error: err?.message || 'Gagal mengonfirmasi impor Report Sosmed.',
+    });
+  }
+});
+
 // 5.2 SYNC & IMPORT LANGSUNG DARI GOOGLE SPREADSHEET URL (PULL DATA LENGKAP MAPS & SHOPEE)
 app.post('/api/sheets/sync-from-url', requireAuth, async (req, res) => {
   try {
     const rawUrl = (req.body.sheetUrl || '').trim() || 'https://docs.google.com/spreadsheets/d/1OQ38cPjGPNcc6G2lQuQLwDlXTQMIqoUvNN0jaWCZwHI/edit';
+    if (!isAllowedGoogleSheetUrl(rawUrl)) {
+      return res.status(400).json({ error: 'URL Spreadsheet tidak diizinkan. Gunakan URL HTTPS docs.google.com atau script.google.com.' });
+    }
     
     let processedReviews: MapsReview[] = [];
     let processedShopee: ShopeeOrder[] = [];
@@ -1939,11 +2042,11 @@ app.post('/api/sheets/sync-from-url', requireAuth, async (req, res) => {
           headers: { 'User-Agent': 'GM-Agency-Sync/1.0' }
         });
         const appJson: any = await appRes.json();
-        if (appJson && (appJson.maps_orders || appJson.shopee_orders || Array.isArray(appJson.data))) {
+        if (appJson && (appJson.maps_orders || appJson.shopee_orders || appJson.keloladata || appJson.KELOLADATA || Array.isArray(appJson.data))) {
           syncMethod = 'Apps Script Web App JSON';
           
           const rawMaps = appJson.maps_orders || (Array.isArray(appJson.data?.maps_orders) ? appJson.data.maps_orders : []);
-          const rawShp = appJson.shopee_orders || (Array.isArray(appJson.data?.shopee_orders) ? appJson.data.shopee_orders : []);
+          const rawShp = appJson.shopee_orders || appJson.keloladata || appJson.KELOLADATA || (Array.isArray(appJson.data?.shopee_orders) ? appJson.data.shopee_orders : []);
 
           for (const m of rawMaps) {
             const id = String(m.row_id || m.id || '').trim() || ('map-' + Date.now().toString().slice(-6) + Math.floor(Math.random() * 1000));
@@ -2050,8 +2153,12 @@ app.post('/api/sheets/sync-from-url', requireAuth, async (req, res) => {
         mapsRows = await fetchGvizSheet('');
       }
 
-      // 2. Fetch Sheet shopee_orders
+      // 2. Fetch Sheet shopee_orders & KELOLADATA (preserve old shopee_orders tab and support legacy KELOLADATA tab)
       let shopeeRows = await fetchGvizSheet('shopee_orders');
+      const keloladataRows = await fetchGvizSheet('KELOLADATA');
+      if (shopeeRows.length === 0 && keloladataRows.length > 0) {
+        shopeeRows = keloladataRows;
+      }
 
       syncMethod = 'Google Sheets GViz Engine';
 
@@ -2122,77 +2229,95 @@ app.post('/api/sheets/sync-from-url', requireAuth, async (req, res) => {
         });
       }
 
-      // Parse Shopee Rows
-      // Col 0 (A): id
-      // Col 1 (B): order_type
-      // Col 2 (C): store_name
-      // Col 3 (D): buyer_name
-      // Col 4 (E): service_type
-      // Col 5 (F): quantity
-      // Col 6 (G): target_link
-      // Col 7 (H): notes
-      // Col 8 (I): formatted_text
-      // Col 9 (J): worker_id
-      // Col 10 (K): work_order
-      // Col 11 (L): created_at
-      // Col 12 (M): status
-      // Col 13 (N): created_by
-      for (const sRow of shopeeRows) {
-        const getSVal = (exactKey: string, fallbackKeywords: string[] = []): string => {
-          if (sRow[exactKey] !== undefined && sRow[exactKey] !== null && String(sRow[exactKey]).trim() !== '') {
-            return String(sRow[exactKey]).trim();
-          }
-          for (const kw of fallbackKeywords) {
-            for (const k of Object.keys(sRow)) {
-              if (k.toLowerCase() === kw.toLowerCase() || k.toLowerCase().includes(kw.toLowerCase())) {
-                const val = sRow[k];
-                if (val !== undefined && val !== null && String(val).trim() !== '') {
-                  return String(val).trim();
+      // Parse Shopee / KELOLADATA Rows (supporting both KELOLADATA headers and existing shopee_orders headers)
+      const parseShopeeLikeRows = (sourceRows: any[], sourceTabLabel: string) => {
+        for (const sRow of sourceRows) {
+          const getSVal = (exactKeys: string[], fallbackKeywords: string[] = [], excludeKeywords: string[] = []): string => {
+            for (const exactKey of exactKeys) {
+              for (const k of Object.keys(sRow)) {
+                if (k.trim().toLowerCase() === exactKey.toLowerCase()) {
+                  const val = sRow[k];
+                  if (val !== undefined && val !== null && String(val).trim() !== '') {
+                    return String(val).trim();
+                  }
                 }
               }
             }
+            for (const kw of fallbackKeywords) {
+              for (const k of Object.keys(sRow)) {
+                const kl = k.toLowerCase();
+                if (
+                  (kl === kw.toLowerCase() || kl.includes(kw.toLowerCase())) &&
+                  !excludeKeywords.some((ex) => kl.includes(ex.toLowerCase()))
+                ) {
+                  const val = sRow[k];
+                  if (val !== undefined && val !== null && String(val).trim() !== '') {
+                    return String(val).trim();
+                  }
+                }
+              }
+            }
+            return '';
+          };
+
+          const rawId = getSVal(['id', 'row_id'], ['row_id']);
+          const rawOrderNo = getSVal(['no order', 'no. order', 'nomor order', 'work_order', 'work order', 'wo'], ['no order', 'nomor order', 'work order'], ['order_type']);
+          const rawStore = getSVal(['store_name', 'nama toko', 'store', 'toko'], ['nama toko', 'store', 'toko']);
+          const rawBuyer = getSVal(['buyer_name', 'nama klien', 'klien', 'pembeli', 'buyer'], ['nama klien', 'klien', 'pembeli', 'buyer']);
+          const rawTarget = getSVal(['target_link', 'link target', 'target link', 'link'], ['target link', 'link target', 'target']);
+
+          if (!rawId && !rawOrderNo && !rawStore && !rawBuyer && !rawTarget) continue;
+
+          const service_type = getSVal(['service_type', 'jenis jasa', 'tipe jasa', 'spam', 'jasa', 'layanan'], ['service', 'jasa', 'layanan', 'spam']) || 'SPAM_WA';
+          const order_type_raw = getSVal(['order_type', 'tipe order']);
+          const isSosmed = isSosmedRow({
+            orderTypeRaw: order_type_raw,
+            serviceType: service_type,
+            targetLink: rawTarget,
+            sourceTab: sourceTabLabel,
+          });
+          if (sourceTabLabel === 'KELOLADATA' && !isSosmed && !service_type.toUpperCase().includes('SPAM')) {
+            continue;
           }
-          return '';
-        };
 
-        const rawId = getSVal('id', ['row_id', 'col_0']);
-        const rawStore = getSVal('store_name', ['nama toko', 'store', 'toko', 'col_2']);
-        const rawBuyer = getSVal('buyer_name', ['pembeli', 'buyer', 'nama pembeli', 'col_3']);
-        const rawTarget = getSVal('target_link', ['target link', 'target', 'link target', 'col_6']);
+          const id = rawId || ('shp-' + Date.now().toString().slice(-6) + Math.floor(Math.random() * 1000));
+          const store_name = rawStore || 'Toko Shopee';
+          const buyer_name = rawBuyer || 'Pembeli';
+          const qtyStr = getSVal(['quantity', 'qty', 'jumlah', 'jumlah unit', 'slot', 'order'], ['qty', 'jumlah', 'quantity'], ['no order', 'nomor order', 'work order', 'order_type']);
+          const qtyNum = Number(String(qtyStr).replace(/[^\d]/g, ''));
+          const quantity = (!isNaN(qtyNum) && qtyNum > 0) ? qtyNum : 1;
+          const target_link = rawTarget || '';
+          const statusRaw = (getSVal(['status kerja', 'status'], ['status kerja', 'progres'], ['bayar', 'payment']) || 'PROGRESS').toUpperCase();
+          let status: 'PENDING' | 'PROGRESS' | 'READY' | 'SUDAH DIREKAP' | 'DONE' = 'PROGRESS';
+          if (statusRaw.includes('DONE') || statusRaw.includes('SELESAI')) status = 'DONE';
+          else if (statusRaw.includes('PENDING')) status = 'PENDING';
+          else if (statusRaw.includes('READY')) status = 'READY';
+          else if (statusRaw.includes('REKAP')) status = 'SUDAH DIREKAP';
+          const worker_id = getSVal(['worker_id', 'worker', 'pekerja'], ['worker', 'pekerja']);
+          const work_order = rawOrderNo || '';
+          const notes = getSVal(['notes', 'catatan', 'keterangan', 'alasan'], ['catatan', 'keterangan', 'alasan']);
+          const formatted_text = getSVal(['formatted_text']) || `Pesanan ${service_type} - Toko ${store_name} - ${buyer_name}`;
+          const created_by = getSVal(['created_by', 'admin by', 'admin', 'inputer'], ['admin', 'inputer']) || 'adminshp1';
+          const rawDate = getSVal(['created_at', 'tanggal wib', 'tanggal', 'tgl', 'date'], ['tanggal', 'date']);
+          const parsedDate = parseFlexibleWibDate(rawDate);
+          const created_at = parsedDate.isoTimestamp || rawDate || new Date().toISOString();
+          const order_type: 'REPORT_ALL_SOSMED' | 'SPAM_WA' =
+            order_type_raw === 'REPORT_ALL_SOSMED' || isSosmed || service_type.toUpperCase().includes('REPORT')
+              ? 'REPORT_ALL_SOSMED'
+              : 'SPAM_WA';
 
-        if (!rawId && !rawStore && !rawBuyer && !rawTarget) continue;
+          processedShopee.push({
+            id,
+            order_type,
+            store_name, buyer_name, service_type, quantity, target_link, status,
+            worker_id, work_order, notes, created_by, created_at,
+            formatted_text
+          });
+        }
+      };
 
-        const id = rawId || ('shp-' + Date.now().toString().slice(-6) + Math.floor(Math.random() * 1000));
-        const store_name = rawStore || 'Toko Shopee';
-        const buyer_name = rawBuyer || 'Pembeli';
-        const service_type = getSVal('service_type', ['tipe jasa', 'layanan', 'service', 'col_4']) || 'SPAM_WA';
-        const qtyNum = Number(getSVal('quantity', ['qty', 'jumlah', 'col_5']));
-        const quantity = (!isNaN(qtyNum) && qtyNum > 0) ? qtyNum : 1;
-        const target_link = rawTarget || '';
-        let statusRaw = (getSVal('status', ['status kerja', 'col_12', 'col_7']) || 'PROGRESS').toUpperCase();
-        let status: 'PENDING' | 'PROGRESS' | 'READY' | 'SUDAH DIREKAP' | 'DONE' = 'PROGRESS';
-        if (statusRaw.includes('DONE')) status = 'DONE';
-        else if (statusRaw.includes('PENDING')) status = 'PENDING';
-        else if (statusRaw.includes('READY')) status = 'READY';
-        else if (statusRaw.includes('REKAP')) status = 'SUDAH DIREKAP';
-        const worker_id = getSVal('worker_id', ['worker', 'pekerja', 'col_9', 'col_8']);
-        const work_order = getSVal('work_order', ['work order', 'wo', 'col_10', 'col_9']);
-        const notes = getSVal('notes', ['catatan', 'keterangan', 'col_7', 'col_10']);
-        const formatted_text = getSVal('formatted_text', ['col_8']) || `Pesanan ${service_type} - Toko ${store_name} - ${buyer_name}`;
-        const created_by = getSVal('created_by', ['admin by', 'admin', 'col_13', 'col_11']) || 'adminshp1';
-        const created_at = getSVal('created_at', ['tanggal', 'date', 'col_11', 'col_1']) || new Date().toISOString();
-        const order_type_raw = getSVal('order_type', ['col_1']);
-        const order_type = order_type_raw === 'REPORT_ALL_SOSMED' || service_type.toUpperCase().includes('REPORT')
-          ? 'REPORT_ALL_SOSMED'
-          : 'SPAM_WA';
-
-        processedShopee.push({
-          id,
-          order_type,
-          store_name, buyer_name, service_type, quantity, target_link, status,
-          worker_id, work_order, notes, created_by, created_at,
-          formatted_text
-        });
+      if (shopeeRows.length > 0) {
+        parseShopeeLikeRows(shopeeRows, shopeeRows === keloladataRows ? 'KELOLADATA' : 'shopee_orders');
       }
     }
 

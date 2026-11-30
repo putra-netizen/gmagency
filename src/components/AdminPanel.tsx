@@ -24,6 +24,7 @@ import { generateMapsReportPDF } from '../utils/pdfGenerator';
 import { MonthlyDateRangePicker, TimeFilterConfig, isWithinCustomTimeframe } from './MonthlyDateRangePicker';
 import { ModernFilterSelect } from './ModernFilterSelect';
 import { FinanceView } from './FinanceView';
+import { CsvImportModal } from './CsvImportModal';
 import { parseAccountsList } from '../utils/csvExport';
 import { pauseAutoSyncFor } from '../utils/autoSyncManager';
 import { sanitizeUrl } from '../utils/security';
@@ -285,6 +286,7 @@ export default function AdminPanel({ currentLang, onInstallApp, onSwitchToAdminS
   const [tempAccountInput, setTempAccountInput] = useState<Record<string, string>>({});
   const [screenshotModalItem, setScreenshotModalItem] = useState<MapsReview | null>(null);
   const [deleteConfirm, setDeleteConfirm] = useState<{ id: string; type: 'shopee_order' | 'order' | 'product' | 'report_map' } | null>(null);
+  const [isCsvImportModalOpen, setIsCsvImportModalOpen] = useState(false);
   
   // Tab states: 'orders' | 'shopee_orders' | 'maps_reviews' | 'maps_reports' | 'keuangan' | 'settings'
   const [activeTab, setActiveTab] = useState<'orders' | 'shopee_orders' | 'maps_reviews' | 'maps_reports' | 'keuangan' | 'settings'>('shopee_orders');
@@ -2987,12 +2989,23 @@ export default function AdminPanel({ currentLang, onInstallApp, onSwitchToAdminS
                   <div className="flex items-center gap-2">
                     <ChevronRight className="h-3.5 w-3.5 text-orange-500 shrink-0" strokeWidth={2.5} />
                     <h3 className="text-xs font-black text-slate-900 uppercase tracking-wider font-sans">
-                      Daftar Report Sosmed & Spam WA (Manual Portal)
+                      Daftar Report Sosmed &amp; Spam WA (Manual Portal)
                     </h3>
                   </div>
-                  <span className="text-[11px] font-bold text-slate-600 bg-slate-200 px-2.5 py-0.5 rounded-full font-mono">
-                    {filteredShopeeOrders.length} Total
-                  </span>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setIsCsvImportModalOpen(true)}
+                      className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-orange-600 hover:bg-orange-700 text-white text-[11px] font-bold shadow-xs transition-all cursor-pointer"
+                      title="Pratinjau & Impor Report Sosmed dari KELOLADATA, shopee_orders, atau CSV"
+                    >
+                      <FileSpreadsheet className="w-3.5 h-3.5" />
+                      <span>Impor Report Sosmed</span>
+                    </button>
+                    <span className="text-[11px] font-bold text-slate-600 bg-slate-200 px-2.5 py-0.5 rounded-full font-mono">
+                      {filteredShopeeOrders.length} Total
+                    </span>
+                  </div>
                 </div>
                 <div className="overflow-x-auto">
                   <table className="w-full text-left border-collapse table-fixed min-w-[1000px]">
@@ -5778,6 +5791,15 @@ export default function AdminPanel({ currentLang, onInstallApp, onSwitchToAdminS
           </div>
         </div>
       )}
+      {/* Report Sosmed / KELOLADATA / CSV Preview & Import Modal */}
+      <CsvImportModal
+        isOpen={isCsvImportModalOpen}
+        onClose={() => setIsCsvImportModalOpen(false)}
+        onSuccess={() => {
+          loadDashboardData(true);
+        }}
+        existingOrders={shopeeOrders}
+      />
     </div>
   );
 }

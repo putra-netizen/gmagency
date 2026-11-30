@@ -1134,8 +1134,8 @@ export function parseGVizResponseToShopeeOrders(gvizData: any): ShopeeOrder[] {
   // Check if row 0 has header names
   const row0 = rows[0]?.c || [];
   const row0Texts = row0.map((cell: any) => String(cell?.v || cell?.f || '').trim().toLowerCase());
-  const hasHeadersInRow0 = row0Texts.some((t: string) => 
-    t.includes('toko') || t.includes('pembeli') || t.includes('jasa') || t.includes('target') || t.includes('row_id') || t.includes('worker')
+  const hasHeadersInRow0 = row0Texts.some((t: string) =>
+    t.includes('toko') || t.includes('pembeli') || t.includes('klien') || t.includes('jasa') || t.includes('target') || t.includes('row_id') || t.includes('worker') || t.includes('no order')
   );
 
   if (hasHeadersInRow0) {
@@ -1145,29 +1145,32 @@ export function parseGVizResponseToShopeeOrders(gvizData: any): ShopeeOrder[] {
     });
   }
 
-  const findIdx = (aliases: string[], fallbackIdx: number): number => {
-    for (const a of aliases) {
+  const findIdx = (exactAliases: string[], partialAliases: string[], fallbackIdx: number, exclude: string[] = []): number => {
+    for (const exact of exactAliases) {
+      if (colMap[exact] !== undefined) return colMap[exact];
+    }
+    for (const a of partialAliases) {
       for (const [key, idx] of Object.entries(colMap)) {
-        if (key.includes(a)) return idx;
+        if (key.includes(a) && !exclude.some((ex) => key.includes(ex))) return idx;
       }
     }
     return fallbackIdx;
   };
 
-  const idIdx = findIdx(['row_id', 'id'], 0);
-  const typeIdx = findIdx(['order_type', 'tipe_order'], 1);
-  const storeIdx = findIdx(['nama toko', 'store', 'toko', 'store_name'], 2);
-  const buyerIdx = findIdx(['pembeli', 'buyer', 'nama pembeli', 'buyer_name'], 3);
-  const serviceIdx = findIdx(['tipe jasa', 'layanan', 'service', 'service_type'], 4);
-  const qtyIdx = findIdx(['qty', 'jumlah', 'quantity'], 5);
-  const targetIdx = findIdx(['target link', 'target', 'link target', 'target_link'], 6);
-  const notesIdx = findIdx(['catatan', 'keterangan', 'notes'], 7);
-  const formattedIdx = findIdx(['formatted_text', 'format', 'pesanan'], 8);
-  const workerIdx = findIdx(['worker', 'pekerja', 'worker_id'], 9);
-  const woIdx = findIdx(['work order', 'wo', 'work_order'], 10);
-  const dateIdx = findIdx(['tanggal', 'date', 'created_at'], 11);
-  const statusIdx = findIdx(['status kerja', 'status'], 12);
-  const adminIdx = findIdx(['admin by', 'admin', 'created_by'], 13);
+  const idIdx = findIdx(['row_id', 'id'], ['row_id'], 0);
+  const typeIdx = findIdx(['order_type', 'tipe_order'], ['order_type'], 1);
+  const storeIdx = findIdx(['nama toko', 'store_name', 'store', 'toko'], ['toko', 'store'], 2);
+  const buyerIdx = findIdx(['nama klien', 'klien', 'pembeli', 'buyer_name', 'buyer'], ['klien', 'pembeli', 'buyer'], 3);
+  const serviceIdx = findIdx(['jenis jasa', 'tipe jasa', 'service_type', 'layanan', 'service', 'spam'], ['jasa', 'layanan', 'service', 'spam'], 4);
+  const qtyIdx = findIdx(['jumlah unit', 'jumlah', 'qty', 'quantity', 'slot', 'order'], ['qty', 'jumlah', 'quantity', 'slot'], 5, ['no order', 'nomor order', 'work order', 'order_type']);
+  const targetIdx = findIdx(['link target', 'target link', 'target_link', 'target'], ['link', 'target'], 6);
+  const notesIdx = findIdx(['catatan', 'keterangan', 'notes', 'alasan'], ['catatan', 'keterangan', 'notes'], 7);
+  const formattedIdx = findIdx(['formatted_text', 'format', 'pesanan'], ['formatted_text'], 8);
+  const workerIdx = findIdx(['worker_id', 'worker', 'pekerja'], ['worker', 'pekerja'], 9);
+  const woIdx = findIdx(['no order', 'no. order', 'nomor order', 'work order', 'work_order', 'wo'], ['no order', 'nomor order', 'work order'], 10, ['order_type']);
+  const dateIdx = findIdx(['tanggal wib', 'tanggal', 'created_at', 'date'], ['tanggal', 'date'], 11);
+  const statusIdx = findIdx(['status kerja', 'status'], ['status kerja'], 12, ['bayar', 'payment']);
+  const adminIdx = findIdx(['admin by', 'admin', 'created_by'], ['admin'], 13);
 
   const shopeeOrders: ShopeeOrder[] = [];
 
@@ -1778,13 +1781,23 @@ export const syncAllTablesFromSpreadsheetUrl = async (
     } catch {}
   }
 
-  // Try fetching shopee_orders sheet
+  // Try fetching shopee_orders sheet, with KELOLADATA fallback for legacy sheets
   try {
-    onProgress?.('Membaca tab shopee_orders...');
+    onProgress?.('Membaca tab shopee_orders / KELOLADATA...');
     const shopeeGviz = await fetchGVizData(sheetId, 'shopee_orders');
     directShopee = parseGVizResponseToShopeeOrders(shopeeGviz);
   } catch (errShopee) {
     console.warn('Gagal membaca tab shopee_orders:', errShopee);
+  }
+
+  if (directShopee.length === 0) {
+    try {
+      onProgress?.('Membaca tab KELOLADATA...');
+      const keloladataGviz = await fetchGVizData(sheetId, 'KELOLADATA');
+      directShopee = parseGVizResponseToShopeeOrders(keloladataGviz);
+    } catch (errKelola) {
+      console.warn('Gagal membaca tab KELOLADATA:', errKelola);
+    }
   }
 
   const mergedMaps = mergeMapsReviewsWithLocal(directMaps);

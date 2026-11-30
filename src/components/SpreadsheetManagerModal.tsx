@@ -95,7 +95,7 @@ export function SpreadsheetManagerModal({
       }
 
       toast.success(result.message || `Berhasil menyinkronkan ${result.totalSynced} baris data!`);
-      setPullSummary(`✅ Berhasil menarik ${result.totalSynced || 0} total pesanan (${result.totalMaps || 0} Ulasan Maps & ${result.totalShopee || 0} Pesanan Shopee) dari tab maps_orders dan shopee_orders.`);
+      setPullSummary(`✅ Berhasil menarik ${result.totalSynced || 0} total pesanan (${result.totalMaps || 0} Ulasan Maps & ${result.totalShopee || 0} Pesanan Shopee) dari tab maps_orders, shopee_orders / KELOLADATA.`);
       
       if (onRefreshData) {
         onRefreshData();
@@ -237,7 +237,7 @@ export function SpreadsheetManagerModal({
                     Tarik Data Ribuan Baris Ulasan &amp; Pesanan
                   </h4>
                   <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
-                    Sistem akan langsung membaca sheet <strong>maps_orders</strong> dan <strong>shopee_orders</strong> di Google Spreadsheet Anda tanpa membuat sheet atau tabel baru.
+                    Sistem akan langsung membaca sheet <strong>maps_orders</strong> dan <strong>shopee_orders</strong> (serta tab <strong>KELOLADATA</strong> pada spreadsheet lama) di Google Spreadsheet Anda tanpa membuat sheet atau tabel baru.
                   </p>
                 </div>
               </div>

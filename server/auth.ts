@@ -123,6 +123,71 @@ export interface AuthenticatedRequest extends Request {
   user?: AuthPayload;
 }
 
+export function resolveAuthPayloadFromSupabaseUser(supaUser: { email?: string | null; user_metadata?: any }, fallbackEmail = ''): AuthPayload {
+  const email = (supaUser?.email || fallbackEmail || '').toLowerCase().trim();
+  const meta = (supaUser?.user_metadata || {}) as any;
+
+  let matchedRole: 'admin' | 'adminshp' | 'finance' | 'worker' = 'adminshp';
+  let matchedSlot: string | undefined = undefined;
+  let matchedName = 'Admin SHP';
+  let matchedUsername = email.split('@')[0] || 'user';
+
+  if (email.includes('adminera') || email.includes('era') || meta.slot === 'adminshp1') {
+    matchedRole = 'adminshp';
+    matchedSlot = 'adminshp1';
+    matchedName = 'Admin Era';
+    matchedUsername = 'adminera';
+  } else if (email.includes('admincika') || email.includes('cika') || meta.slot === 'adminshp2') {
+    matchedRole = 'adminshp';
+    matchedSlot = 'adminshp2';
+    matchedName = 'Admin Cika';
+    matchedUsername = 'admincika';
+  } else if (email.includes('adminvira') || email.includes('vira') || meta.slot === 'adminshp3') {
+    matchedRole = 'adminshp';
+    matchedSlot = 'adminshp3';
+    matchedName = 'Admin Vira';
+    matchedUsername = 'adminvira';
+  } else if (email.includes('adminarok') || email.includes('arok') || email.includes('adminali') || email.includes('ali') || email.includes('fadhluali') || meta.slot === 'adminshp4') {
+    matchedRole = 'adminshp';
+    matchedSlot = 'adminshp4';
+    matchedName = 'Admin Arok';
+    matchedUsername = 'adminarok';
+  } else if (meta.role === 'finance' || email.includes('finance')) {
+    matchedRole = 'finance';
+    matchedName = 'Finance & Owner';
+    matchedUsername = 'finance';
+  } else if (meta.role === 'worker' || email.startsWith('worker')) {
+    matchedRole = 'worker';
+    matchedName = meta.name || matchedUsername;
+  } else if (
+    meta.role === 'admin' ||
+    meta.role === 'owner' ||
+    email.includes('gmadmin') ||
+    email.includes('superadmin') ||
+    email.includes('gmowner') ||
+    email.includes('owner') ||
+    email === 'admin@gmail.com' ||
+    email === 'gmowner@gmail.com' ||
+    (!email.includes('shp') && email.startsWith('admin'))
+  ) {
+    matchedRole = 'admin';
+    matchedName = 'Super Admin GM (Owner)';
+    matchedUsername = 'admin';
+  }
+
+  const inputerIdentity = matchedRole === 'admin'
+    ? 'owner'
+    : (matchedSlot ? getSlotIndicatorName(matchedSlot) : getSlotIndicatorName(email));
+
+  return {
+    username: matchedUsername,
+    role: matchedRole,
+    name: matchedName,
+    slot: matchedSlot,
+    inputer: inputerIdentity,
+  };
+}
+
 const JWT_SECRET = process.env.JWT_SECRET || 'gm-agency-jwt-secure-auth-secret-key-2026';
 const TOKEN_EXPIRY = '8h';
 
@@ -396,74 +461,15 @@ export async function loginHandler(req: Request, res: Response): Promise<void> {
           });
 
           if (data?.user && !error) {
-            const email = (data.user.email || testEmail).toLowerCase().trim();
-            const meta = (data.user.user_metadata || {}) as any;
-
-            let matchedRole: 'admin' | 'adminshp' | 'finance' | 'worker' = 'adminshp';
-            let matchedSlot: string | undefined = undefined;
-            let matchedName = 'Admin SHP';
-            let matchedUsername = email.split('@')[0];
-
-            if (email.includes('adminera') || email.includes('era') || meta.slot === 'adminshp1') {
-              matchedRole = 'adminshp';
-              matchedSlot = 'adminshp1';
-              matchedName = 'Admin Era';
-              matchedUsername = 'adminera';
-            } else if (email.includes('admincika') || email.includes('cika') || meta.slot === 'adminshp2') {
-              matchedRole = 'adminshp';
-              matchedSlot = 'adminshp2';
-              matchedName = 'Admin Cika';
-              matchedUsername = 'admincika';
-            } else if (email.includes('adminvira') || email.includes('vira') || meta.slot === 'adminshp3') {
-              matchedRole = 'adminshp';
-              matchedSlot = 'adminshp3';
-              matchedName = 'Admin Vira';
-              matchedUsername = 'adminvira';
-            } else if (email.includes('adminarok') || email.includes('arok') || email.includes('adminali') || email.includes('ali') || email.includes('fadhluali') || meta.slot === 'adminshp4') {
-              matchedRole = 'adminshp';
-              matchedSlot = 'adminshp4';
-              matchedName = 'Admin Arok';
-              matchedUsername = 'adminarok';
-            } else if (
-              meta.role === 'admin' ||
-              meta.role === 'owner' ||
-              email.includes('gmadmin') ||
-              email.includes('superadmin') ||
-              email.includes('gmowner') ||
-              email.includes('owner') ||
-              email === 'admin@gmail.com' ||
-              email === 'gmowner@gmail.com' ||
-              (!email.includes('shp') && (email.startsWith('admin') || normUser === 'admin' || normUser === 'gmowner' || normUser === 'owner'))
-            ) {
-              matchedRole = 'admin';
-              matchedName = 'Super Admin GM (Owner)';
-              matchedUsername = 'admin';
-            }
-
+            const payload = resolveAuthPayloadFromSupabaseUser(data.user, testEmail);
             resetRateLimit(clientIp, normUser);
-
-            const inputerIdentity = matchedRole === 'admin' ? 'owner' : (matchedSlot ? getSlotIndicatorName(matchedSlot) : getSlotIndicatorName(email));
-
-            const payload: AuthPayload = {
-              username: matchedUsername,
-              role: matchedRole,
-              name: matchedName,
-              slot: matchedSlot,
-              inputer: inputerIdentity,
-            };
 
             const token = jwt.sign(payload, JWT_SECRET, { expiresIn: TOKEN_EXPIRY });
 
             res.json({
               success: true,
               token,
-              user: {
-                username: matchedUsername,
-                role: matchedRole,
-                name: matchedName,
-                slot: matchedSlot,
-                inputer: inputerIdentity,
-              },
+              user: payload,
               authSource: 'supabase_auth',
               expiresIn: TOKEN_EXPIRY,
             });
@@ -566,7 +572,7 @@ export function meHandler(req: AuthenticatedRequest, res: Response): void {
 /**
  * Middleware to verify JWT token on sensitive routes
  */
-export function requireAuth(req: AuthenticatedRequest, res: Response, next: NextFunction): void {
+export async function requireAuth(req: AuthenticatedRequest, res: Response, next: NextFunction): Promise<void> {
   const authHeader = req.headers['authorization'] || '';
   const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : null;
 
@@ -579,7 +585,19 @@ export function requireAuth(req: AuthenticatedRequest, res: Response, next: Next
     const decoded = jwt.verify(token, JWT_SECRET) as AuthPayload;
     req.user = decoded;
     next();
-  } catch (err: any) {
+    return;
+  } catch {
+    // Fallback: verify Supabase Auth JWT issued by frontend loginWithBackend
+    if (supabaseAuthClient) {
+      try {
+        const { data, error } = await supabaseAuthClient.auth.getUser(token);
+        if (!error && data?.user) {
+          req.user = resolveAuthPayloadFromSupabaseUser(data.user);
+          next();
+          return;
+        }
+      } catch {}
+    }
     res.status(401).json({ error: 'Unauthorized: Token autentikasi tidak valid atau sudah kedaluwarsa.' });
   }
 }
@@ -589,7 +607,7 @@ export function requireAuth(req: AuthenticatedRequest, res: Response, next: Next
  */
 export function requireRole(...allowedRoles: string[]) {
   return (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
-    requireAuth(req, res, () => {
+    void requireAuth(req, res, () => {
       if (!req.user || !allowedRoles.includes(req.user.role)) {
         res.status(403).json({ error: 'Forbidden: Anda tidak memiliki izin untuk mengakses resource ini.' });
         return;
