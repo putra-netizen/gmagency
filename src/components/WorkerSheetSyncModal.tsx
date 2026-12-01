@@ -10,10 +10,12 @@ import {
   Loader2,
   Eye,
   Users,
+  PlusCircle,
 } from 'lucide-react';
 import { motion } from 'motion/react';
 import { toast } from '../utils/toast';
 import { getAuthHeaders } from '../lib/auth';
+import { clearSupabaseCache } from '../lib/supabase';
 
 interface WorkerSheetSyncModalProps {
   isOpen: boolean;
@@ -35,7 +37,7 @@ interface WorkerSyncMatchedItem {
   previousWorker: string;
   nextWorker: string;
   workOrderUpdated: string | null;
-  status: 'UPDATED' | 'ALREADY_SYNCED' | 'WAITING_TAKE' | 'AMBIGUOUS' | 'FAILED_UPDATE';
+  status: 'UPDATED' | 'CREATED' | 'ALREADY_SYNCED' | 'WAITING_TAKE' | 'AMBIGUOUS' | 'FAILED_UPDATE';
   matchReason: string;
   error?: string;
 }
@@ -44,12 +46,15 @@ interface WorkerSyncResponse {
   success: boolean;
   dryRun: boolean;
   minWibDate: string;
+  autoCreateMissing?: boolean;
+  autoCreateMinWibDate?: string;
   tabsRead: string[];
   totalSheetRows: number;
   filteredOutOldRows: number;
   matchedCount: number;
   updatedWorkersCount: number;
   updatedWorkOrdersCount: number;
+  createdOrdersCount: number;
   waitingTakeCount: number;
   alreadySyncedCount: number;
   ambiguousCount: number;
@@ -77,7 +82,9 @@ export function WorkerSheetSyncModal({ isOpen, onClose, onSuccess }: WorkerSheet
   const [sourceType, setSourceType] = useState<'sheet_url' | 'csv'>('sheet_url');
   const [sheetUrl, setSheetUrl] = useState(() => localStorage.getItem(LOCAL_STORAGE_KEY) || '');
   const [tabName, setTabName] = useState<'BOT_BOTH' | 'REPORT ALL SOSMED' | 'JASA SPAM WHATSAPP'>('BOT_BOTH');
-  const [minWibDate, setMinWibDate] = useState('2026-12-01');
+  const [minWibDate, setMinWibDate] = useState('');
+  const [autoCreateMissing, setAutoCreateMissing] = useState(true);
+  const [autoCreateMinWibDate, setAutoCreateMinWibDate] = useState('2026-12-01');
   const [sosmedCsvText, setSosmedCsvText] = useState('');
   const [spamWaCsvText, setSpamWaCsvText] = useState('');
   const [sosmedFileName, setSosmedFileName] = useState('');
@@ -97,8 +104,14 @@ export function WorkerSheetSyncModal({ isOpen, onClose, onSuccess }: WorkerSheet
           setSheetUrl((prev) => prev || cfg.sheetUrl);
           localStorage.setItem(LOCAL_STORAGE_KEY, cfg.sheetUrl);
         }
-        if (cfg?.minWibDate) {
+        if (typeof cfg?.minWibDate === 'string') {
           setMinWibDate(cfg.minWibDate);
+        }
+        if (cfg?.autoCreateMissing !== undefined) {
+          setAutoCreateMissing(Boolean(cfg.autoCreateMissing));
+        }
+        if (typeof cfg?.autoCreateMinWibDate === 'string') {
+          setAutoCreateMinWibDate(cfg.autoCreateMinWibDate);
         }
       })
       .catch(() => {});
@@ -150,6 +163,8 @@ export function WorkerSheetSyncModal({ isOpen, onClose, onSuccess }: WorkerSheet
           sosmedCsvText: sourceType === 'csv' ? sosmedCsvText : undefined,
           spamWaCsvText: sourceType === 'csv' ? spamWaCsvText : undefined,
           minWibDate: minWibDate.trim(),
+          autoCreateMissing,
+          autoCreateMinWibDate: autoCreateMinWibDate.trim(),
           dryRun,
           saveConfig: sourceType === 'sheet_url',
         }),
@@ -162,12 +177,20 @@ export function WorkerSheetSyncModal({ isOpen, onClose, onSuccess }: WorkerSheet
 
       setResult(data);
       if (dryRun) {
-        toast.success(`Pratinjau selesai: ${data.matchedCount} order cocok dari ${data.totalSheetRows} baris.`);
+        toast.success(
+          `Pratinjau selesai: ${data.matchedCount} cocok, ${data.createdOrdersCount || 0} pesanan baru dari sheet siap ditulis.`
+        );
       } else {
         toast.success(
-          `Sinkronisasi selesai: ${data.updatedWorkersCount} worker diperbarui, ${data.waitingTakeCount} menunggu take WA.`
+          `Sinkronisasi selesai: ${data.updatedWorkersCount} worker diperbarui, ${data.createdOrdersCount || 0} pesanan baru ditulis ke Web GM, ${data.waitingTakeCount} menunggu take.`
         );
-        if (data.updatedWorkersCount > 0 || data.updatedWorkOrdersCount > 0) {
+        if (
+          data.updatedWorkersCount > 0 ||
+          data.updatedWorkOrdersCount > 0 ||
+          (data.createdOrdersCount || 0) > 0
+        ) {
+          clearSupabaseCache('shopee_orders');
+          clearSupabaseCache('shopee-orders');
           onSuccess();
         }
       }
@@ -251,7 +274,7 @@ export function WorkerSheetSyncModal({ isOpen, onClose, onSuccess }: WorkerSheet
             </div>
 
             <div className="flex flex-wrap items-center gap-2 text-xs">
-              <label className="font-bold text-slate-500 text-[11px] uppercase">Mulai Tanggal WIB:</label>
+              <label className="font-bold text-slate-500 text-[11px] uppercase">Mulai Tanggal Match:</label>
               <input
                 type="date"
                 value={minWibDate}
@@ -259,9 +282,51 @@ export function WorkerSheetSyncModal({ isOpen, onClose, onSuccess }: WorkerSheet
                   setMinWibDate(e.target.value);
                   setResult(null);
                 }}
+                title="Kosongkan agar mencocokkan semua data termasuk data lama"
                 className="rounded-xl border border-slate-200 px-2.5 py-1.5 text-xs font-mono text-slate-800 outline-none focus:border-indigo-500"
               />
+              {minWibDate && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMinWibDate('');
+                    setResult(null);
+                  }}
+                  className="text-[11px] font-bold text-indigo-600 hover:text-indigo-800 px-2 py-1 rounded-lg bg-indigo-50 cursor-pointer"
+                >
+                  Semua (Data Lama)
+                </button>
+              )}
             </div>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-50/80 border border-slate-200/80 rounded-2xl px-3.5 py-2.5 text-xs">
+            <label className="inline-flex items-center gap-2 cursor-pointer font-semibold text-slate-700">
+              <input
+                type="checkbox"
+                checked={autoCreateMissing}
+                onChange={(e) => {
+                  setAutoCreateMissing(e.target.checked);
+                  setResult(null);
+                }}
+                className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+              />
+              <span>Tulis otomatis pesanan dari Sheet ke Web GM jika belum diinput di Web GM</span>
+            </label>
+            {autoCreateMissing && (
+              <div className="flex items-center gap-2">
+                <span className="text-[11px] font-bold text-slate-500">Mulai Tgl Auto-Input:</span>
+                <input
+                  type="date"
+                  value={autoCreateMinWibDate}
+                  onChange={(e) => {
+                    setAutoCreateMinWibDate(e.target.value);
+                    setResult(null);
+                  }}
+                  className="rounded-xl border border-slate-200 bg-white px-2 py-1 text-[11px] font-mono text-slate-800 outline-none focus:border-indigo-500"
+                />
+              </div>
+            )}
           </div>
 
           {sourceType === 'sheet_url' ? (
@@ -380,16 +445,24 @@ export function WorkerSheetSyncModal({ isOpen, onClose, onSuccess }: WorkerSheet
           {/* Results Summary & Table */}
           {result && (
             <div className="space-y-3 pt-2 border-t border-slate-100">
-              <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5 text-center">
+              <div className="grid grid-cols-2 sm:grid-cols-6 gap-2.5 text-center">
                 <div className="p-2.5 rounded-2xl bg-slate-50 border border-slate-200">
                   <div className="text-[10px] font-bold text-slate-500 uppercase">Baris Dibaca</div>
-                  <div className="text-base font-black text-slate-900 font-mono">{result.matchedCount + result.unmatchedCount}</div>
+                  <div className="text-base font-black text-slate-900 font-mono">
+                    {result.matchedCount + (result.createdOrdersCount || 0) + result.unmatchedCount}
+                  </div>
                 </div>
                 <div className="p-2.5 rounded-2xl bg-emerald-50 border border-emerald-200">
                   <div className="text-[10px] font-bold text-emerald-700 uppercase">
                     {result.dryRun ? 'Siap Update Worker' : 'Worker Terupdate'}
                   </div>
                   <div className="text-base font-black text-emerald-800 font-mono">{result.updatedWorkersCount}</div>
+                </div>
+                <div className="p-2.5 rounded-2xl bg-indigo-50 border border-indigo-200">
+                  <div className="text-[10px] font-bold text-indigo-700 uppercase">
+                    {result.dryRun ? 'Siap Tulis ke Web' : 'Ditulis ke Web GM'}
+                  </div>
+                  <div className="text-base font-black text-indigo-800 font-mono">{result.createdOrdersCount || 0}</div>
                 </div>
                 <div className="p-2.5 rounded-2xl bg-amber-50 border border-amber-200">
                   <div className="text-[10px] font-bold text-amber-700 uppercase">Menunggu Take WA</div>
@@ -451,6 +524,12 @@ export function WorkerSheetSyncModal({ isOpen, onClose, onSuccess }: WorkerSheet
                                   {result.dryRun ? 'Akan Update' : 'Diperbarui'}
                                 </span>
                               )}
+                              {item.status === 'CREATED' && (
+                                <span className="inline-flex items-center gap-1 text-indigo-700 font-bold">
+                                  <PlusCircle className="h-3.5 w-3.5" />
+                                  {result.dryRun ? 'Akan Ditulis ke Web' : 'Ditulis ke Web GM'}
+                                </span>
+                              )}
                               {item.status === 'WAITING_TAKE' && (
                                 <span className="text-amber-700 font-semibold">Menunggu Take WA</span>
                               )}
@@ -461,6 +540,12 @@ export function WorkerSheetSyncModal({ isOpen, onClose, onSuccess }: WorkerSheet
                                 <span className="inline-flex items-center gap-1 text-rose-700 font-bold">
                                   <AlertTriangle className="h-3.5 w-3.5" />
                                   Ambigu
+                                </span>
+                              )}
+                              {item.status === 'FAILED_UPDATE' && (
+                                <span className="inline-flex items-center gap-1 text-rose-700 font-bold" title={item.error}>
+                                  <AlertTriangle className="h-3.5 w-3.5" />
+                                  Gagal
                                 </span>
                               )}
                             </td>

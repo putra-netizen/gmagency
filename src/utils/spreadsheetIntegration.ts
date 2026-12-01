@@ -1006,8 +1006,11 @@ function onEdit(e) {
           buyer_name: colMap['nama klien'] !== undefined ? String(shpValues[colMap['nama klien']] || '').trim() : '',
           target_link: colMap['link target'] !== undefined ? String(shpValues[colMap['link target']] || '').trim() : '',
           no_target: colMap['no target'] !== undefined ? String(shpValues[colMap['no target']] || '').trim() : '',
+          service_type: colMap['spam'] !== undefined ? String(shpValues[colMap['spam']] || '').trim() : '',
           quantity: colMap['order'] !== undefined ? shpValues[colMap['order']] : '',
-          worker_id: colMap['worker'] !== undefined ? String(shpValues[colMap['worker']] || '').trim() : ''
+          worker_id: colMap['worker'] !== undefined ? String(shpValues[colMap['worker']] || '').trim() : '',
+          admin: colMap['admin'] !== undefined ? String(shpValues[colMap['admin']] || '').trim() : '',
+          status_kerja: colMap['status'] !== undefined ? String(shpValues[colMap['status']] || '').trim() : ''
         };
         UrlFetchApp.fetch(webhookUrl, {
           method: 'post',

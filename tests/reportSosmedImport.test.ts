@@ -12,6 +12,7 @@ import {
   normalizeTargetLink,
   parseFlexibleWibDate,
   toWibDateString,
+  cleanWorkerValue,
 } from '../server/reportSosmedImport';
 
 class MockImportStorage implements ImportStorageAdapter {
@@ -670,4 +671,112 @@ test('Worker bot sheets sync (REPORT ALL SOSMED & JASA SPAM WHATSAPP): 08 vs 628
   assert.equal(apply2.alreadySyncedCount, 3);
   assert.equal(apply2.waitingTakeCount, 1);
 });
+
+test('Old data matching (minWibDate empty), WA734/NA161 screenshot matching, sheet-first auto-create & idempotency, and cleanWorkerValue', async () => {
+  assert.equal(cleanWorkerValue('-'), '');
+  assert.equal(cleanWorkerValue('null'), '');
+  assert.equal(cleanWorkerValue('Romo'), 'Romo');
+
+  const existingOrders: ExistingOrderRecord[] = [
+    // Historical Nov 29 order (data lama) without worker_id/work_order yet
+    {
+      id: 'shp-nov29-lama',
+      order_type: 'REPORT_ALL_SOSMED',
+      store_name: 'EDV',
+      buyer_name: 'klienlama',
+      service_type: 'Report Instagram',
+      quantity: 150,
+      target_link: 'https://www.instagram.com/lama_target/',
+      formatted_text: '',
+      created_at: '2026-11-29T10:00:00+07:00',
+    },
+    // Screenshot WA734 case: text target 'ada 12 link' with matching WA / free / 54 / Dec 1
+    {
+      id: 'shp-7371-wa734',
+      order_type: 'SPAM_WA',
+      store_name: 'WA',
+      buyer_name: 'free',
+      service_type: 'Chat',
+      quantity: 54,
+      target_link: 'ada 12 link',
+      formatted_text: '',
+      created_at: '2026-12-01T21:35:00+07:00',
+    },
+    // Screenshot NA161 case
+    {
+      id: 'shp-6349-na161',
+      order_type: 'REPORT_ALL_SOSMED',
+      store_name: 'NA',
+      buyer_name: 'blah2',
+      service_type: 'Report Tiktok',
+      quantity: 200,
+      target_link: 'https://vm.tiktok.com/ZS95dT4Cp9nan-W5weR/',
+      formatted_text: '',
+      created_at: '2026-12-01T21:33:00+07:00',
+    },
+  ];
+
+  const storage = new MockImportStorage(existingOrders);
+
+  const sosmedCsvText = [
+    'Tanggal,No Order,Nama Toko,Nama Klien,LINK Target,SPAM,Order,Worker,Admin,LIMIT,TOTAL',
+    // Historical data lama row (Nov 29) -> matches shp-nov29-lama when minWibDate is ''
+    '29/11/2026,EDV150,EDV,klienlama,https://instagram.com/lama_target/?hvrq=abc,Report IG,150,budi,Era,150,150',
+    // Screenshot rows
+    '01/12/2026,NA161,NA,blah2,https://vm.tiktok.com/ZS95dT4Cp9nan-W5weR/,report tt,200,reh,ciel,LIMIT,1600',
+    '01/12/2026,WA734,WA,free,ada 12 link,komen Ig,54,Dana,ciel,2,64',
+    // Sheet-first order (2026-12-01) NOT in Supabase yet -> should be auto-created on Web GM!
+    '2026-12-01,MDK666,MDK,kicu42tjmk,https://www.facebook.com/share/p/1MDK666/,report facebook,150,Romo,ciel,4,200',
+    // Sheet-first historical unmatched row (< 2026-12-01) -> should stay unmatched, NOT auto-created
+    '2026-11-28,OLD001,TOKOOLD,lama2,https://www.instagram.com/old_unmatched/,report ig,100,Romo,Era,1,100',
+  ].join('\n');
+
+  const apply1 = await syncWorkersFromBotSheets(storage, {
+    sourceType: 'csv',
+    sosmedCsvText,
+    minWibDate: '',
+    autoCreateMissing: true,
+    autoCreateMinWibDate: '2026-12-01',
+    dryRun: false,
+  });
+
+  assert.equal(apply1.success, true);
+  assert.equal(apply1.matchedCount, 3); // shp-nov29-lama, shp-6349-na161, shp-7371-wa734
+  assert.equal(apply1.updatedWorkersCount, 3);
+  assert.equal(apply1.createdOrdersCount, 1); // MDK666 auto-created
+  assert.equal(apply1.unmatchedCount, 1); // OLD001 (< 2026-12-01) not auto-created
+
+  const oldMatched = storage.orders.find((o) => o.id === 'shp-nov29-lama')!;
+  assert.equal(oldMatched.worker_id, 'budi');
+  assert.equal(oldMatched.work_order, 'EDV150');
+
+  const wa734 = storage.orders.find((o) => o.id === 'shp-7371-wa734')!;
+  assert.equal(wa734.worker_id, 'Dana');
+  assert.equal(wa734.work_order, 'WA734');
+
+  const na161 = storage.orders.find((o) => o.id === 'shp-6349-na161')!;
+  assert.equal(na161.worker_id, 'reh');
+  assert.equal(na161.work_order, 'NA161');
+
+  const sheetFirstCreated = storage.orders.find((o) => o.work_order === 'MDK666')!;
+  assert.ok(sheetFirstCreated);
+  assert.equal(sheetFirstCreated.worker_id, 'Romo');
+  assert.equal(sheetFirstCreated.created_by, 'cika'); // 'ciel' mapped cleanly to 'cika'
+  assert.equal(sheetFirstCreated.store_name, 'MDK');
+
+  // Re-running sync is strictly idempotent: 0 new creates, 0 updates, 4 alreadySynced
+  const apply2 = await syncWorkersFromBotSheets(storage, {
+    sourceType: 'csv',
+    sosmedCsvText,
+    minWibDate: '',
+    autoCreateMissing: true,
+    autoCreateMinWibDate: '2026-12-01',
+    dryRun: false,
+  });
+  assert.equal(apply2.createdOrdersCount, 0);
+  assert.equal(apply2.updatedWorkersCount, 0);
+  assert.equal(apply2.alreadySyncedCount, 4);
+  assert.equal(storage.orders.filter((o) => o.work_order === 'MDK666').length, 1);
+});
+
 

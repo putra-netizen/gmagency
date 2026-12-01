@@ -33,10 +33,14 @@ import {
   executeConfirmImport,
   syncWorkersFromBotSheets,
   matchWebhookShopeeOrder,
-  DEFAULT_WORKER_BOT_CUTOFF_WIB,
+  DEFAULT_AUTO_CREATE_FROM_WIB,
   isAllowedGoogleSheetUrl,
   isSosmedRow,
   parseFlexibleWibDate,
+  cleanWorkerValue,
+  normalizeAdminCreator,
+  buildBotSheetDeterministicId,
+  buildFormattedShopeeText,
   SpreadsheetTabPreference,
 } from './server/reportSosmedImport';
 
@@ -667,10 +671,103 @@ const CATALOG_SUPABASE_URL = process.env.VITE_CATALOG_SUPABASE_URL || 'https://r
 const CATALOG_SUPABASE_ANON_KEY = process.env.VITE_CATALOG_SUPABASE_ANON_KEY || 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InJlb255c3Jzb2FlcHp5a3d3Znp3Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODIzNzMyODIsImV4cCI6MjA5Nzk0OTI4Mn0.QABSWa2rmMrfLAgM88H2ELC4qZIEd33x76cZF8MgBVM';
 const CATALOG_BUCKET_NAME = 'katalog-image';
 const CATALOG_MANIFEST_FILE = 'catalog-products.json';
+const WORKER_SHEET_CONFIG_FILE = 'worker-sheet-config.json';
+
+interface WorkerSheetConfig {
+  sheetUrl: string;
+  minWibDate: string;
+  autoCreateMissing: boolean;
+  autoCreateMinWibDate: string;
+  lastSyncedAt: string | null;
+}
+
+let lastAutoWorkerSyncMs = 0;
 
 const serverCatalogSupabase = createClient(CATALOG_SUPABASE_URL, CATALOG_SUPABASE_ANON_KEY, {
   auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false }
 });
+
+async function loadWorkerSheetConfig(): Promise<WorkerSheetConfig> {
+  const db = readDatabase();
+  const localCfg = db.worker_sheet_config || {};
+  const envSheetUrl = (process.env.WORKER_BOT_SHEET_URL || process.env.WORKER_SHEET_URL || '').trim();
+  const baseCfg: WorkerSheetConfig = {
+    sheetUrl: String(localCfg.sheetUrl || envSheetUrl || '').trim(),
+    minWibDate: typeof localCfg.minWibDate === 'string' ? localCfg.minWibDate.trim() : '',
+    autoCreateMissing: localCfg.autoCreateMissing !== false,
+    autoCreateMinWibDate:
+      typeof localCfg.autoCreateMinWibDate === 'string'
+        ? localCfg.autoCreateMinWibDate.trim()
+        : DEFAULT_AUTO_CREATE_FROM_WIB,
+    lastSyncedAt: localCfg.lastSyncedAt || null,
+  };
+
+  try {
+    const { data: pubData } = serverCatalogSupabase.storage
+      .from(CATALOG_BUCKET_NAME)
+      .getPublicUrl(WORKER_SHEET_CONFIG_FILE);
+    if (pubData?.publicUrl) {
+      const resp = await fetch(`${pubData.publicUrl}?t=${Date.now()}`);
+      if (resp.ok) {
+        const cloudCfg = await resp.json();
+        if (cloudCfg && typeof cloudCfg === 'object') {
+          const merged: WorkerSheetConfig = {
+            sheetUrl: String(cloudCfg.sheetUrl || baseCfg.sheetUrl || '').trim(),
+            minWibDate: typeof cloudCfg.minWibDate === 'string' ? cloudCfg.minWibDate.trim() : baseCfg.minWibDate,
+            autoCreateMissing:
+              cloudCfg.autoCreateMissing !== undefined ? Boolean(cloudCfg.autoCreateMissing) : baseCfg.autoCreateMissing,
+            autoCreateMinWibDate:
+              typeof cloudCfg.autoCreateMinWibDate === 'string'
+                ? cloudCfg.autoCreateMinWibDate.trim()
+                : baseCfg.autoCreateMinWibDate,
+            lastSyncedAt: cloudCfg.lastSyncedAt || baseCfg.lastSyncedAt || null,
+          };
+          if (merged.sheetUrl && merged.sheetUrl !== localCfg.sheetUrl) {
+            db.worker_sheet_config = merged;
+            writeDatabase(db);
+          }
+          return merged;
+        }
+      }
+    }
+  } catch {}
+  return baseCfg;
+}
+
+async function saveWorkerSheetConfig(patch: Partial<WorkerSheetConfig>): Promise<WorkerSheetConfig> {
+  const db = readDatabase();
+  const prev = await loadWorkerSheetConfig().catch(() => ({
+    sheetUrl: '',
+    minWibDate: '',
+    autoCreateMissing: true,
+    autoCreateMinWibDate: DEFAULT_AUTO_CREATE_FROM_WIB,
+    lastSyncedAt: null,
+  }));
+  const next: WorkerSheetConfig = {
+    sheetUrl: patch.sheetUrl !== undefined ? String(patch.sheetUrl || '').trim() : prev.sheetUrl,
+    minWibDate: patch.minWibDate !== undefined ? String(patch.minWibDate || '').trim() : prev.minWibDate,
+    autoCreateMissing: patch.autoCreateMissing !== undefined ? Boolean(patch.autoCreateMissing) : prev.autoCreateMissing,
+    autoCreateMinWibDate:
+      patch.autoCreateMinWibDate !== undefined
+        ? String(patch.autoCreateMinWibDate || '').trim()
+        : prev.autoCreateMinWibDate,
+    lastSyncedAt: patch.lastSyncedAt !== undefined ? patch.lastSyncedAt : prev.lastSyncedAt,
+  };
+  db.worker_sheet_config = next;
+  writeDatabase(db);
+  try {
+    await serverCatalogSupabase.storage
+      .from(CATALOG_BUCKET_NAME)
+      .upload(WORKER_SHEET_CONFIG_FILE, Buffer.from(JSON.stringify(next, null, 2)), {
+        contentType: 'application/json',
+        cacheControl: '0',
+        upsert: true,
+      });
+  } catch (err) {
+    console.warn('Server failed to persist worker-sheet-config.json to catalog storage:', err);
+  }
+  return next;
+}
 
 async function syncServerProductsToCatalogSupabase(products: Product[]) {
   try {
@@ -2042,32 +2139,56 @@ app.post('/api/imports/report-sosmed/confirm', requireRole('admin', 'adminshp'),
   }
 });
 
-// 5.1b WORKER SHEET SYNC (REPORT ALL SOSMED & JASA SPAM WHATSAPP -> shopee_orders.worker_id + work_order)
-app.get('/api/settings/worker-sheet', requireRole('admin', 'adminshp'), (req, res) => {
-  const db = readDatabase();
-  const cfg = db.worker_sheet_config || {};
-  res.json({
-    sheetUrl: cfg.sheetUrl || '',
-    minWibDate: cfg.minWibDate || DEFAULT_WORKER_BOT_CUTOFF_WIB,
-    lastSyncedAt: cfg.lastSyncedAt || null,
-  });
+// 5.1b WORKER SHEET SYNC (REPORT ALL SOSMED & JASA SPAM WHATSAPP -> shopee_orders.worker_id + work_order + auto-create sheet-first orders)
+app.get('/api/settings/worker-sheet', requireRole('admin', 'adminshp'), async (req, res) => {
+  const cfg = await loadWorkerSheetConfig();
+  res.json(cfg);
 });
 
-app.post('/api/settings/worker-sheet', requireRole('admin', 'adminshp'), (req, res) => {
+app.post('/api/settings/worker-sheet', requireRole('admin', 'adminshp'), async (req, res) => {
   const sheetUrl = typeof req.body?.sheetUrl === 'string' ? req.body.sheetUrl.trim() : '';
   if (sheetUrl && !isAllowedGoogleSheetUrl(sheetUrl)) {
     return res.status(400).json({ error: 'URL Spreadsheet tidak valid. Gunakan https://docs.google.com/... atau script.google.com.' });
   }
-  const minWibDate = typeof req.body?.minWibDate === 'string' ? req.body.minWibDate.trim() : DEFAULT_WORKER_BOT_CUTOFF_WIB;
-  const db = readDatabase();
-  db.worker_sheet_config = {
-    ...(db.worker_sheet_config || {}),
+  const minWibDate = typeof req.body?.minWibDate === 'string' ? req.body.minWibDate.trim() : '';
+  const autoCreateMissing = req.body?.autoCreateMissing !== false;
+  const autoCreateMinWibDate =
+    typeof req.body?.autoCreateMinWibDate === 'string'
+      ? req.body.autoCreateMinWibDate.trim()
+      : DEFAULT_AUTO_CREATE_FROM_WIB;
+
+  const saved = await saveWorkerSheetConfig({
     sheetUrl,
     minWibDate,
-  };
-  writeDatabase(db);
-  return res.json({ success: true, ...db.worker_sheet_config });
+    autoCreateMissing,
+    autoCreateMinWibDate,
+  });
+  return res.json({ success: true, ...saved });
 });
+
+function mirrorWorkerSyncResultToLocalDb(result: Awaited<ReturnType<typeof syncWorkersFromBotSheets>>) {
+  const db = readDatabase();
+  if (!db.shopee_orders) db.shopee_orders = [];
+  let changed = false;
+  for (const item of result.matchedItems) {
+    if (item.status === 'UPDATED') {
+      const idx = db.shopee_orders.findIndex((o: any) => o.id === item.matchedOrderId);
+      if (idx !== -1) {
+        if (item.nextWorker) db.shopee_orders[idx].worker_id = item.nextWorker;
+        if (item.workOrderUpdated) db.shopee_orders[idx].work_order = item.workOrderUpdated;
+        changed = true;
+      }
+    } else if (item.status === 'CREATED' && item.createdOrder) {
+      if (!db.shopee_orders.some((o: any) => o.id === item.createdOrder!.id)) {
+        db.shopee_orders.unshift(item.createdOrder);
+        changed = true;
+      }
+    }
+  }
+  if (changed) {
+    writeDatabase(db);
+  }
+}
 
 app.post('/api/shopee_orders/sync-workers', requireRole('admin', 'adminshp'), async (req, res) => {
   try {
@@ -2083,7 +2204,13 @@ app.post('/api/shopee_orders/sync-workers', requireRole('admin', 'adminshp'), as
     }
 
     const adapter = createSupabaseImportAdapter();
-    const minWibDate = typeof body.minWibDate === 'string' ? body.minWibDate.trim() : DEFAULT_WORKER_BOT_CUTOFF_WIB;
+    // Default minWibDate is empty ('') so worker names & No Order also match and backfill existing historical orders
+    const minWibDate = typeof body.minWibDate === 'string' ? body.minWibDate.trim() : '';
+    const autoCreateMissing = body.autoCreateMissing !== false;
+    const autoCreateMinWibDate =
+      typeof body.autoCreateMinWibDate === 'string'
+        ? body.autoCreateMinWibDate.trim()
+        : DEFAULT_AUTO_CREATE_FROM_WIB;
     const dryRun = Boolean(body.dryRun);
 
     const result = await syncWorkersFromBotSheets(adapter, {
@@ -2094,43 +2221,25 @@ app.post('/api/shopee_orders/sync-workers', requireRole('admin', 'adminshp'), as
       sosmedCsvText: typeof body.sosmedCsvText === 'string' ? body.sosmedCsvText : '',
       spamWaCsvText: typeof body.spamWaCsvText === 'string' ? body.spamWaCsvText : '',
       minWibDate,
+      autoCreateMissing,
+      autoCreateMinWibDate,
       dryRun,
     });
 
-    if (!dryRun && (result.updatedWorkersCount > 0 || result.updatedWorkOrdersCount > 0)) {
+    if (!dryRun && (result.updatedWorkersCount > 0 || result.updatedWorkOrdersCount > 0 || result.createdOrdersCount > 0)) {
       clearServerSupabaseCache('shopee_orders');
       clearServerSupabaseCache('shopee-orders');
+      mirrorWorkerSyncResultToLocalDb(result);
+    }
 
-      // Mirror updates into local db.json cache & save configured sheetUrl if provided
-      const db = readDatabase();
-      if (!db.shopee_orders) db.shopee_orders = [];
-      for (const item of result.matchedItems) {
-        if (item.status === 'UPDATED') {
-          const idx = db.shopee_orders.findIndex((o: any) => o.id === item.matchedOrderId);
-          if (idx !== -1) {
-            if (item.nextWorker) db.shopee_orders[idx].worker_id = item.nextWorker;
-            if (item.workOrderUpdated) db.shopee_orders[idx].work_order = item.workOrderUpdated;
-          }
-        }
-      }
-      if (sourceType === 'sheet_url' && sheetUrl) {
-        db.worker_sheet_config = {
-          ...(db.worker_sheet_config || {}),
-          sheetUrl,
-          minWibDate,
-          lastSyncedAt: new Date().toISOString(),
-        };
-      }
-      writeDatabase(db);
-    } else if (sourceType === 'sheet_url' && sheetUrl && body.saveConfig) {
-      const db = readDatabase();
-      db.worker_sheet_config = {
-        ...(db.worker_sheet_config || {}),
+    if (sourceType === 'sheet_url' && sheetUrl && (!dryRun || body.saveConfig)) {
+      await saveWorkerSheetConfig({
         sheetUrl,
         minWibDate,
-        lastSyncedAt: db.worker_sheet_config?.lastSyncedAt || null,
-      };
-      writeDatabase(db);
+        autoCreateMissing,
+        autoCreateMinWibDate,
+        ...(!dryRun ? { lastSyncedAt: new Date().toISOString() } : {}),
+      });
     }
 
     return res.status(result.success ? 200 : 500).json(result);
@@ -2139,6 +2248,89 @@ app.post('/api/shopee_orders/sync-workers', requireRole('admin', 'adminshp'), as
     return res.status(400).json({
       success: false,
       error: err?.message || 'Gagal menyinkronkan worker dari Sheet REPORT ALL SOSMED & JASA SPAM WHATSAPP.',
+    });
+  }
+});
+
+app.post('/api/shopee_orders/auto-sync-workers', requireRole('admin', 'adminshp'), async (req, res) => {
+  try {
+    const body = req.body || {};
+    const force = Boolean(body.force);
+    const clientSheetUrl = typeof body.sheetUrl === 'string' ? body.sheetUrl.trim() : '';
+    const cfg = await loadWorkerSheetConfig();
+
+    let effectiveSheetUrl = cfg.sheetUrl;
+    if (!effectiveSheetUrl && clientSheetUrl && isAllowedGoogleSheetUrl(clientSheetUrl)) {
+      effectiveSheetUrl = clientSheetUrl;
+      await saveWorkerSheetConfig({ sheetUrl: clientSheetUrl });
+    }
+
+    if (!effectiveSheetUrl || !isAllowedGoogleSheetUrl(effectiveSheetUrl)) {
+      return res.json({
+        success: true,
+        configured: false,
+        skipped: true,
+        updatedWorkersCount: 0,
+        updatedWorkOrdersCount: 0,
+        createdOrdersCount: 0,
+      });
+    }
+
+    const now = Date.now();
+    if (!force && now - lastAutoWorkerSyncMs < 20000) {
+      return res.json({
+        success: true,
+        configured: true,
+        skipped: true,
+        cachedCooldown: true,
+        updatedWorkersCount: 0,
+        updatedWorkOrdersCount: 0,
+        createdOrdersCount: 0,
+      });
+    }
+    lastAutoWorkerSyncMs = now;
+
+    const adapter = createSupabaseImportAdapter();
+    const result = await syncWorkersFromBotSheets(adapter, {
+      sourceType: 'sheet_url',
+      sheetUrl: effectiveSheetUrl,
+      tabName: 'BOT_BOTH',
+      minWibDate: cfg.minWibDate || '',
+      autoCreateMissing: cfg.autoCreateMissing !== false,
+      autoCreateMinWibDate: cfg.autoCreateMinWibDate || DEFAULT_AUTO_CREATE_FROM_WIB,
+      dryRun: false,
+    });
+
+    if (result.updatedWorkersCount > 0 || result.updatedWorkOrdersCount > 0 || result.createdOrdersCount > 0) {
+      clearServerSupabaseCache('shopee_orders');
+      clearServerSupabaseCache('shopee-orders');
+      mirrorWorkerSyncResultToLocalDb(result);
+    }
+
+    await saveWorkerSheetConfig({
+      lastSyncedAt: new Date().toISOString(),
+    });
+
+    return res.json({
+      success: result.success,
+      configured: true,
+      skipped: false,
+      updatedWorkersCount: result.updatedWorkersCount,
+      updatedWorkOrdersCount: result.updatedWorkOrdersCount,
+      createdOrdersCount: result.createdOrdersCount,
+      waitingTakeCount: result.waitingTakeCount,
+      matchedCount: result.matchedCount,
+    });
+  } catch (err: any) {
+    console.warn('Auto worker sync warning:', err?.message || err);
+    return res.json({
+      success: false,
+      configured: true,
+      skipped: true,
+      updatedWorkersCount: 0,
+      updatedWorkOrdersCount: 0,
+      createdOrdersCount: 0,
+      error: err?.message || 'Gagal auto-sync worker sheet.',
     });
   }
 });
@@ -2637,6 +2829,7 @@ app.post('/api/sheets/webhook', async (req, res) => {
       row_id,
       no_order,
       status,
+      status_kerja,
       reviewer_accounts,
       proof_link,
       notes,
@@ -2648,6 +2841,8 @@ app.post('/api/sheets/webhook', async (req, res) => {
       no_target,
       store_name,
       buyer_name,
+      service_type,
+      admin,
       quantity,
       tanggal,
     } = body;
@@ -2674,12 +2869,22 @@ app.post('/api/sheets/webhook', async (req, res) => {
       const updatePayload: any = {};
       if (status !== undefined && String(status).trim() !== '') updatePayload.status = status;
       const incomingWorker = worker_id !== undefined ? worker_id : worker;
-      if (incomingWorker !== undefined) updatePayload.worker_id = String(incomingWorker).trim();
+      const cleanedWorker = cleanWorkerValue(incomingWorker !== undefined ? String(incomingWorker) : '');
+      if (incomingWorker !== undefined) {
+        updatePayload.worker_id = cleanedWorker;
+      }
       if (effectiveNoOrder) updatePayload.work_order = String(effectiveNoOrder).trim();
       if (notes !== undefined && String(notes).trim() !== '') updatePayload.notes = notes;
 
       let targetOrderId = String(row_id || '').trim();
       const adapter = createSupabaseImportAdapter();
+      const sheetOrderType: 'REPORT_ALL_SOSMED' | 'SPAM_WA' =
+        type === 'SPAM_WA' ||
+        type === 'JASA_SPAM_WHATSAPP' ||
+        String(sheet_name || '').toUpperCase().includes('SPAM') ||
+        Boolean(no_target)
+          ? 'SPAM_WA'
+          : 'REPORT_ALL_SOSMED';
 
       if (!targetOrderId || !targetOrderId.startsWith('shp-')) {
         try {
@@ -2694,16 +2899,86 @@ app.post('/api/sheets/webhook', async (req, res) => {
             buyer_name: buyer_name,
             quantity: quantity,
             tanggal: tanggal,
-            order_type: String(sheet_name || '').toUpperCase().includes('SPAM') || no_target ? 'SPAM_WA' : 'REPORT_ALL_SOSMED',
+            order_type: sheetOrderType,
           });
           if (matched) {
             targetOrderId = matched.id;
-            if (matched.work_order && updatePayload.work_order === undefined) {
+            if (matched.work_order && !effectiveNoOrder) {
               delete updatePayload.work_order;
             }
           }
         } catch (matchErr) {
           console.warn('Webhook live Supabase lookup warning:', matchErr);
+        }
+      }
+
+      // Sheet-first order: create automatically in Supabase + db.json if unmatched and eligible
+      if (!targetOrderId && (store_name || effectiveNoOrder)) {
+        const parsedDate = parseFlexibleWibDate(tanggal || '');
+        const wibDate = parsedDate.wibDate;
+        const canAutoCreate = !wibDate || wibDate >= DEFAULT_AUTO_CREATE_FROM_WIB;
+        if (canAutoCreate) {
+          const parsedQty = parseInt(String(quantity || '').replace(/[^\d]/g, ''), 10) || 1;
+          const detId = buildBotSheetDeterministicId({
+            sheetTab: sheet_name || (sheetOrderType === 'SPAM_WA' ? 'JASA SPAM WHATSAPP' : 'REPORT ALL SOSMED'),
+            sheetOrderNo: String(effectiveNoOrder || ''),
+            wibDate,
+            storeName: String(store_name || ''),
+            buyerName: String(buyer_name || ''),
+            targetLink: String(effectiveTarget || ''),
+            quantity: parsedQty,
+          });
+          const effectiveService = String(service_type || '').trim() || (sheetOrderType === 'SPAM_WA' ? 'Chat' : 'Report Sosmed');
+          const statusSrc = String(status || status_kerja || '').trim().toUpperCase();
+          let resolvedStatus: 'PENDING' | 'PROGRESS' | 'READY' | 'SUDAH DIREKAP' | 'DONE' = 'READY';
+          if (statusSrc.includes('DONE') || statusSrc.includes('SELESAI')) resolvedStatus = 'DONE';
+          else if (statusSrc.includes('REKAP')) resolvedStatus = 'SUDAH DIREKAP';
+          else if (statusSrc.includes('PROGRESS') || statusSrc.includes('PROGRES')) resolvedStatus = 'PROGRESS';
+          else if (statusSrc.includes('PENDING')) resolvedStatus = 'PENDING';
+
+          const newOrder: ShopeeOrder = {
+            id: detId,
+            order_type: sheetOrderType,
+            store_name: String(store_name || '').trim() || 'UMUM',
+            buyer_name: String(buyer_name || '').trim() || '-',
+            service_type: effectiveService,
+            quantity: parsedQty,
+            target_link: String(effectiveTarget || '').trim() || '-',
+            notes: String(notes || '').trim(),
+            formatted_text: buildFormattedShopeeText({
+              orderType: sheetOrderType,
+              storeName: String(store_name || '').trim() || 'UMUM',
+              buyerName: String(buyer_name || '').trim() || '-',
+              serviceType: effectiveService,
+              quantity: parsedQty,
+              targetLink: String(effectiveTarget || '').trim() || '-',
+              notes: String(notes || '').trim(),
+            }),
+            worker_id: cleanedWorker,
+            work_order: String(effectiveNoOrder || '').trim(),
+            status: resolvedStatus,
+            created_by: normalizeAdminCreator(String(admin || '')),
+            created_at: parsedDate.isoTimestamp || (wibDate ? `${wibDate}T08:00:00+07:00` : new Date().toISOString()),
+          };
+
+          const writer = adapter.insertBotShopeeOrder
+            ? adapter.insertBotShopeeOrder.bind(adapter)
+            : adapter.insertShopeeOrder.bind(adapter);
+          const createRes = await writer(newOrder);
+          if (!createRes.error || createRes.duplicate) {
+            clearServerSupabaseCache('shopee_orders');
+            clearServerSupabaseCache('shopee-orders');
+            if (!db.shopee_orders.some((s: any) => s.id === detId)) {
+              db.shopee_orders.unshift(newOrder);
+              writeDatabase(db);
+            }
+            return res.json({
+              success: true,
+              created: !createRes.duplicate,
+              matchedOrderId: detId,
+              message: `Webhook: Pesanan sheet-first ${effectiveNoOrder || detId} otomatis ditulis ke Web GM.`,
+            });
+          }
         }
       }
 

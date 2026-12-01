@@ -143,7 +143,8 @@ export interface ImportStorageAdapter {
     sheetOrderNo: string;
     updatedBy: string;
   }): Promise<{ error: string | null }>;
-  updateShopeeOrderWorker?(id: string, updates: { worker_id?: string; work_order?: string }): Promise<{ error: string | null }>;
+  updateShopeeOrderWorker?(id: string, updates: { worker_id?: string; work_order?: string; status?: string }): Promise<{ error: string | null }>;
+  insertBotShopeeOrder?(order: Record<string, any>): Promise<{ error: string | null; duplicate?: boolean }>;
 }
 
 const DEFAULT_SUPABASE_URL = 'https://bqzeriisoekksdkceciy.supabase.co';
@@ -159,6 +160,13 @@ const TRACKING_QUERY_PARAMS = new Set([
   't',
   'evlk',
   'gwpx',
+  'hvrq',
+  'avpt',
+  'fqnt',
+  'jplx',
+  'dmpr',
+  'lqvp',
+  'cnvx',
   '_r',
   '_t',
   'feature',
@@ -368,14 +376,26 @@ export function createSupabaseImportAdapter(): ImportStorageAdapter {
       return { error: `Skema tabel gm_pay_order_status tidak cocok atau gagal ditulis: ${lastErr || 'unknown error'}` };
     },
 
-    async updateShopeeOrderWorker(id: string, updates: { worker_id?: string; work_order?: string }): Promise<{ error: string | null }> {
+    async updateShopeeOrderWorker(id: string, updates: { worker_id?: string; work_order?: string; status?: string }): Promise<{ error: string | null }> {
       const writeClient = adminClient || readClient;
       const patch: Record<string, any> = {};
       if (updates.worker_id !== undefined) patch.worker_id = updates.worker_id;
       if (updates.work_order !== undefined) patch.work_order = updates.work_order;
+      if (updates.status !== undefined) patch.status = updates.status;
       if (Object.keys(patch).length === 0) return { error: null };
       const { error } = await writeClient.from('shopee_orders').update(patch).eq('id', id);
       return { error: error ? error.message : null };
+    },
+
+    async insertBotShopeeOrder(order: Record<string, any>): Promise<{ error: string | null; duplicate?: boolean }> {
+      const writeClient = adminClient || readClient;
+      const { error } = await writeClient.from('shopee_orders').insert(order);
+      if (error) {
+        const msg = `${error.code || ''} ${error.message || ''}`;
+        const duplicate = error.code === '23505' || msg.toLowerCase().includes('duplicate');
+        return { error: error.message || 'Gagal menulis pesanan baru dari sheet ke shopee_orders', duplicate };
+      }
+      return { error: null };
     },
   };
 }
@@ -1272,7 +1292,7 @@ export async function fetchGoogleSheetTabs(
   return collected;
 }
 
-function buildFormattedShopeeText(row: {
+export function buildFormattedShopeeText(row: {
   orderType: 'REPORT_ALL_SOSMED' | 'SPAM_WA';
   storeName: string;
   buyerName: string;
@@ -2004,6 +2024,55 @@ export async function executeConfirmImport(
 }
 
 export const DEFAULT_WORKER_BOT_CUTOFF_WIB = '2026-12-01';
+export const DEFAULT_AUTO_CREATE_FROM_WIB = '2026-12-01';
+
+export function cleanWorkerValue(raw: string | null | undefined): string {
+  const s = String(raw || '').trim();
+  const low = s.toLowerCase();
+  if (!s || s === '-' || low === 'null' || low === 'undefined' || low === 'n/a' || low === 'menunggu take') {
+    return '';
+  }
+  return s;
+}
+
+export function normalizeAdminCreator(rawAdmin: string | null | undefined): string {
+  const clean = String(rawAdmin || '').trim();
+  const low = clean.toLowerCase().replace(/\s+/g, ' ');
+  if (!low || low === '-' || low === 'null') return 'sheet_bot';
+  if (low === 'ciel' || low === 'admin c' || low === 'adminc' || low === 'cika' || low === 'admincika') return 'cika';
+  if (low === 'admin e' || low === 'admine' || low === 'era' || low === 'adminera') return 'era';
+  if (low === 'arok' || low === 'admin arok' || low === 'adminarok' || low === 'ali') return 'arok';
+  if (low === 'vira' || low === 'admin vira' || low === 'adminvira') return 'vira';
+  if (low === 'gm agency' || low === 'owner' || low === 'gmowner') return 'owner';
+  return low;
+}
+
+export function buildBotSheetDeterministicId(params: {
+  sheetTab: string;
+  sheetOrderNo: string;
+  wibDate: string | null;
+  storeName: string;
+  buyerName: string;
+  targetLink: string;
+  quantity: number;
+}): string {
+  const tabSlug = params.sheetTab.toUpperCase().includes('SPAM') ? 'wa' : 'sosmed';
+  const cleanOrderNo = (params.sheetOrderNo || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '');
+  if (cleanOrderNo && cleanOrderNo.length >= 3) {
+    return `shp-bot-${tabSlug}-${cleanOrderNo}`;
+  }
+  const digest = crypto
+    .createHash('sha1')
+    .update(
+      `${tabSlug}|${params.wibDate || ''}|${normalizeName(params.storeName)}|${normalizeName(params.buyerName)}|${normalizeTargetLink(params.targetLink).canonicalUrl}|${params.quantity}`
+    )
+    .digest('hex')
+    .slice(0, 12);
+  return `shp-bot-${tabSlug}-${digest}`;
+}
 
 export interface WorkerSyncParams {
   sourceType?: ImportSourceType;
@@ -2013,6 +2082,8 @@ export interface WorkerSyncParams {
   sosmedCsvText?: string;
   spamWaCsvText?: string;
   minWibDate?: string;
+  autoCreateMissing?: boolean;
+  autoCreateMinWibDate?: string;
   dryRun?: boolean;
   prebuiltTabs?: ParsedSheetTabResult[];
 }
@@ -2031,8 +2102,9 @@ export interface WorkerSyncMatchedItem {
   previousWorker: string;
   nextWorker: string;
   workOrderUpdated: string | null;
-  status: 'UPDATED' | 'ALREADY_SYNCED' | 'WAITING_TAKE' | 'AMBIGUOUS' | 'FAILED_UPDATE';
+  status: 'UPDATED' | 'CREATED' | 'ALREADY_SYNCED' | 'WAITING_TAKE' | 'AMBIGUOUS' | 'FAILED_UPDATE';
   matchReason: string;
+  createdOrder?: ExistingOrderRecord;
   error?: string;
 }
 
@@ -2053,12 +2125,15 @@ export interface WorkerSyncResult {
   success: boolean;
   dryRun: boolean;
   minWibDate: string;
+  autoCreateMissing: boolean;
+  autoCreateMinWibDate: string;
   tabsRead: string[];
   totalSheetRows: number;
   filteredOutOldRows: number;
   matchedCount: number;
   updatedWorkersCount: number;
   updatedWorkOrdersCount: number;
+  createdOrdersCount: number;
   waitingTakeCount: number;
   alreadySyncedCount: number;
   ambiguousCount: number;
@@ -2152,13 +2227,13 @@ function scoreBotSheetMatch(params: {
     score += 5;
   }
 
-  // Fallback when sheet No Target contains #ERROR! or note text instead of phone/URL
-  if (linkCmp === 'NONE' && !sheetLinkInfo.canonicalUrl && absDiff === 0 && sameStore && sameBuyer && sameQty) {
-    score += 25;
-    reasons.push('Toko + Klien + Jumlah + Tanggal WIB cocok (target #ERROR!/kosong di sheet)');
+  // Fallback when Store + Buyer + Qty + exact WIB date match uniquely (covers #ERROR!, text notes, or shortened URLs like vm.tiktok vs full URL)
+  if (linkCmp === 'NONE' && absDiff === 0 && sameStore && sameBuyer && sameQty) {
+    score += 15;
+    reasons.push('Toko + Klien + Jumlah + Tanggal WIB sama');
   }
 
-  // Must cross reliable threshold: either work_order, or exact target + date + qty (100), or fallback exact store+buyer+qty+date (87)
+  // Require reliable evidence
   if (!sameWorkOrder && linkCmp === 'EXACT' && absDiff === 0 && !sameQty && !(sameStore && sameBuyer)) {
     return { score: 0, reason: '' };
   }
@@ -2252,7 +2327,11 @@ export async function syncWorkersFromBotSheets(
   params: WorkerSyncParams
 ): Promise<WorkerSyncResult> {
   const sourceType: ImportSourceType = params.sourceType || (params.sheetUrl ? 'sheet_url' : 'csv');
-  const minWibDate = params.minWibDate === undefined ? DEFAULT_WORKER_BOT_CUTOFF_WIB : params.minWibDate.trim();
+  // Empty by default so matching & syncing also covers older existing orders (data lama)
+  const minWibDate = params.minWibDate !== undefined ? params.minWibDate.trim() : '';
+  const autoCreateMissing = params.autoCreateMissing !== false;
+  const autoCreateMinWibDate =
+    params.autoCreateMinWibDate !== undefined ? params.autoCreateMinWibDate.trim() : DEFAULT_AUTO_CREATE_FROM_WIB;
   const dryRun = Boolean(params.dryRun);
 
   let tabs: ParsedSheetTabResult[] = params.prebuiltTabs || [];
@@ -2302,6 +2381,7 @@ export async function syncWorkersFromBotSheets(
   }));
 
   const usedOrderIds = new Set<string>();
+  const seenExistingIds = new Set(existingOrders.map((o) => o.id));
   const matchedItems: WorkerSyncMatchedItem[] = [];
   const unmatchedItems: WorkerSyncUnmatchedItem[] = [];
   const tabsRead: string[] = [];
@@ -2311,6 +2391,7 @@ export async function syncWorkersFromBotSheets(
   let matchedCount = 0;
   let updatedWorkersCount = 0;
   let updatedWorkOrdersCount = 0;
+  let createdOrdersCount = 0;
   let waitingTakeCount = 0;
   let alreadySyncedCount = 0;
   let ambiguousCount = 0;
@@ -2329,10 +2410,17 @@ export async function syncWorkersFromBotSheets(
       const buyerName = getCell(cols.buyerIdx);
       const targetLink = getCell(cols.linkIdx);
       const sheetOrderNo = getCell(cols.noOrderIdx);
-      const workerId = getCell(cols.workerIdx);
+      const workerId = cleanWorkerValue(getCell(cols.workerIdx));
       const serviceType = getCell(cols.serviceIdx);
+      const adminRaw = getCell(cols.adminIdx);
+      const notesRaw = getCell(cols.notesIdx);
+      const rawWorkStatus = getCell(cols.workStatusIdx);
 
+      // Skip rows without any real order identity (e.g., footer cells with only PAID / numbers)
       if (!storeName && !buyerName && !targetLink && !sheetOrderNo) {
+        continue;
+      }
+      if (!storeName && !targetLink && !sheetOrderNo) {
         continue;
       }
 
@@ -2348,7 +2436,7 @@ export async function syncWorkersFromBotSheets(
       }
 
       const qtyRaw = getCell(cols.qtyIdx);
-      const quantity = parseInt(qtyRaw.replace(/[^\d]/g, ''), 10) || 0;
+      const quantity = parseInt(qtyRaw.replace(/[^\d]/g, ''), 10) || 1;
       const linkInfo = normalizeTargetLink(targetLink);
       const normSheetStore = normalizeName(storeName);
       const normSheetBuyer = normalizeName(buyerName);
@@ -2381,6 +2469,127 @@ export async function syncWorkersFromBotSheets(
       candidates.sort((a, b) => b.score - a.score);
 
       if (candidates.length === 0) {
+        // Sheet-first order: write it to GM Web if eligible under autoCreateMissing & autoCreateMinWibDate!
+        const eligibleForCreate =
+          autoCreateMissing &&
+          Boolean(storeName || sheetOrderNo) &&
+          (!autoCreateMinWibDate || !wibDate || wibDate >= autoCreateMinWibDate);
+
+        if (eligibleForCreate) {
+          const detId = buildBotSheetDeterministicId({
+            sheetTab: tab.tabName,
+            sheetOrderNo,
+            wibDate,
+            storeName,
+            buyerName,
+            targetLink,
+            quantity,
+          });
+
+          if (!seenExistingIds.has(detId)) {
+            const effectiveService = serviceType || (sheetOrderType === 'SPAM_WA' ? 'Chat' : 'Report Sosmed');
+            const workStatusUpper = rawWorkStatus.toUpperCase();
+            let parsedWorkStatus: 'PENDING' | 'PROGRESS' | 'READY' | 'SUDAH DIREKAP' | 'DONE' = 'READY';
+            if (workStatusUpper.includes('DONE') || workStatusUpper.includes('SELESAI')) parsedWorkStatus = 'DONE';
+            else if (workStatusUpper.includes('REKAP')) parsedWorkStatus = 'SUDAH DIREKAP';
+            else if (workStatusUpper.includes('PROGRESS') || workStatusUpper.includes('PROGRES')) parsedWorkStatus = 'PROGRESS';
+            else if (workStatusUpper.includes('PENDING')) parsedWorkStatus = 'PENDING';
+
+            const effectiveCreatedAt = parsedDate.isoTimestamp || (wibDate ? `${wibDate}T08:00:00+07:00` : new Date().toISOString());
+            const newOrder: ExistingOrderRecord = {
+              id: detId,
+              order_type: sheetOrderType,
+              store_name: storeName || 'UMUM',
+              buyer_name: buyerName || '-',
+              service_type: effectiveService,
+              quantity,
+              target_link: targetLink || '-',
+              notes: notesRaw || '',
+              formatted_text: buildFormattedShopeeText({
+                orderType: sheetOrderType,
+                storeName: storeName || 'UMUM',
+                buyerName: buyerName || '-',
+                serviceType: effectiveService,
+                quantity,
+                targetLink: targetLink || '-',
+                notes: notesRaw || '',
+              }),
+              worker_id: workerId,
+              work_order: sheetOrderNo || '',
+              status: parsedWorkStatus,
+              created_by: normalizeAdminCreator(adminRaw),
+              created_at: effectiveCreatedAt,
+            };
+
+            let insertErr: string | null = null;
+            if (!dryRun) {
+              const writer = adapter.insertBotShopeeOrder
+                ? adapter.insertBotShopeeOrder.bind(adapter)
+                : adapter.insertShopeeOrder.bind(adapter);
+              const res = await writer(newOrder);
+              if (res.error && !res.duplicate) {
+                insertErr = res.error;
+              }
+            }
+
+            if (insertErr) {
+              failedCount++;
+              matchedItems.push({
+                sheetTab: tab.tabName,
+                rowNumber: rawRow.rowNumber,
+                sheetOrderNo,
+                wibDate,
+                storeName,
+                buyerName,
+                targetLink,
+                quantity,
+                sheetWorker: workerId,
+                matchedOrderId: detId,
+                previousWorker: '',
+                nextWorker: workerId,
+                workOrderUpdated: sheetOrderNo || null,
+                status: 'FAILED_UPDATE',
+                matchReason: 'Gagal menulis pesanan baru dari sheet ke web GM',
+                error: insertErr,
+              });
+              continue;
+            }
+
+            seenExistingIds.add(detId);
+            usedOrderIds.add(detId);
+            indexedOrders.push({
+              order: newOrder,
+              wibDate: toWibDateString(effectiveCreatedAt),
+              linkInfo,
+              normStore: normSheetStore,
+              normBuyer: normSheetBuyer,
+              normWorkOrder: sheetOrderNo.toUpperCase(),
+            });
+
+            createdOrdersCount++;
+            if (!workerId) waitingTakeCount++;
+            matchedItems.push({
+              sheetTab: tab.tabName,
+              rowNumber: rawRow.rowNumber,
+              sheetOrderNo,
+              wibDate,
+              storeName,
+              buyerName,
+              targetLink,
+              quantity,
+              sheetWorker: workerId,
+              matchedOrderId: detId,
+              previousWorker: '',
+              nextWorker: workerId,
+              workOrderUpdated: sheetOrderNo || null,
+              status: 'CREATED',
+              matchReason: 'Masuk spreadsheet lebih dulu — ditulis otomatis ke Web GM',
+              createdOrder: newOrder,
+            });
+            continue;
+          }
+        }
+
         unmatchedItems.push({
           sheetTab: tab.tabName,
           rowNumber: rawRow.rowNumber,
@@ -2391,7 +2600,10 @@ export async function syncWorkersFromBotSheets(
           targetLink,
           quantity,
           sheetWorker: workerId,
-          reason: 'Order yang cocok belum ditemukan di shopee_orders (cek tanggal WIB, store/pembeli, atau target).',
+          reason:
+            autoCreateMinWibDate && wibDate && wibDate < autoCreateMinWibDate
+              ? `Order lama (${wibDate}) belum ada pasangan cocok di shopee_orders`
+              : 'Order belum ditemukan di shopee_orders.',
         });
         continue;
       }
@@ -2409,7 +2621,7 @@ export async function syncWorkersFromBotSheets(
           quantity,
           sheetWorker: workerId,
           matchedOrderId: candidates[0].ex.order.id,
-          previousWorker: (candidates[0].ex.order.worker_id || '').trim(),
+          previousWorker: cleanWorkerValue(candidates[0].ex.order.worker_id),
           nextWorker: workerId,
           workOrderUpdated: null,
           status: 'AMBIGUOUS',
@@ -2422,7 +2634,7 @@ export async function syncWorkersFromBotSheets(
       usedOrderIds.add(winner.ex.order.id);
       matchedCount++;
 
-      const prevWorker = (winner.ex.order.worker_id || '').trim();
+      const prevWorker = cleanWorkerValue(winner.ex.order.worker_id);
       const prevWo = (winner.ex.order.work_order || '').trim();
       const patch: { worker_id?: string; work_order?: string } = {};
 
@@ -2464,7 +2676,7 @@ export async function syncWorkersFromBotSheets(
             buyerName,
             targetLink,
             quantity,
-            sheetWorker: workerId,
+            sheetWorker: workerId || prevWorker,
             matchedOrderId: winner.ex.order.id,
             previousWorker: prevWorker,
             nextWorker: prevWorker,
@@ -2515,7 +2727,7 @@ export async function syncWorkersFromBotSheets(
         buyerName,
         targetLink,
         quantity,
-        sheetWorker: workerId,
+        sheetWorker: workerId || prevWorker,
         matchedOrderId: winner.ex.order.id,
         previousWorker: prevWorker,
         nextWorker: patch.worker_id ?? prevWorker,
@@ -2530,12 +2742,15 @@ export async function syncWorkersFromBotSheets(
     success: failedCount === 0,
     dryRun,
     minWibDate,
+    autoCreateMissing,
+    autoCreateMinWibDate,
     tabsRead,
     totalSheetRows,
     filteredOutOldRows,
     matchedCount,
     updatedWorkersCount,
     updatedWorkOrdersCount,
+    createdOrdersCount,
     waitingTakeCount,
     alreadySyncedCount,
     ambiguousCount,
@@ -2543,6 +2758,6 @@ export async function syncWorkersFromBotSheets(
     failedCount,
     matchedItems,
     unmatchedItems,
-    error: failedCount > 0 ? `${failedCount} order gagal diperbarui ke Supabase.` : undefined,
+    error: failedCount > 0 ? `${failedCount} order gagal diperbarui/ditulis ke Supabase.` : undefined,
   };
 }

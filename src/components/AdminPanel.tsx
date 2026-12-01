@@ -14,7 +14,8 @@ import {
   dbGetMapsReviews, dbCreateMapsReview, dbGetMapsReviews as dbGetMapsReviewsOriginal, dbUpdateMapsReview, dbDeleteMapsReview,
   dbGetReportMaps, dbCreateReportMap, dbUpdateReportMap, dbDeleteReportMap,
   dbUploadProductImage, getShopeeOrderFormattedText,
-  dbGetHeroStats, dbSaveHeroStats, DEFAULT_HERO_STATS, getLocalHeroStats
+  dbGetHeroStats, dbSaveHeroStats, DEFAULT_HERO_STATS, getLocalHeroStats,
+  clearSupabaseCache
 } from '../lib/supabase';
 import { getAdminShpLogs, clearAdminShpLogs, AdminShpLog, logAdminShpAction } from '../utils/adminshpLogs';
 import { formatRupiah } from './ProductCard';
@@ -1082,10 +1083,38 @@ export default function AdminPanel({ currentLang, onInstallApp, onSwitchToAdminS
 
   // Load Admin Dashboard Data
   const [isStatsLoading, setIsStatsLoading] = useState(false);
+  const triggerBotWorkerAutoSync = async (force: boolean = false): Promise<boolean> => {
+    try {
+      const savedSheetUrl = localStorage.getItem('gm_worker_bot_sheet_url') || '';
+      const res = await fetch('/api/shopee_orders/auto-sync-workers', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
+        body: JSON.stringify({ force, sheetUrl: savedSheetUrl }),
+      });
+      if (!res.ok) return false;
+      const data = await res.json();
+      const changed =
+        (data?.updatedWorkersCount || 0) > 0 ||
+        (data?.updatedWorkOrdersCount || 0) > 0 ||
+        (data?.createdOrdersCount || 0) > 0;
+      if (changed) {
+        clearSupabaseCache('shopee_orders');
+        clearSupabaseCache('shopee-orders');
+      }
+      return changed;
+    } catch {
+      return false;
+    }
+  };
+
   const loadDashboardData = async (forceRefresh: boolean = false) => {
     setIsLoading(true);
     setErrorMsg('');
     try {
+      if (forceRefresh) {
+        await triggerBotWorkerAutoSync(true);
+      }
+
       const [prodsData, ordsData, shopeeData, mapsData, statsData, reportMapsData, heroStatsData] = await Promise.all([
         dbGetProducts(500, forceRefresh),
         dbGetOrders(10000, forceRefresh),
@@ -1104,6 +1133,14 @@ export default function AdminPanel({ currentLang, onInstallApp, onSwitchToAdminS
       setReportMaps(reportMapsData);
       if (heroStatsData) {
         setHeroStatsForm(heroStatsData);
+      }
+
+      if (!forceRefresh) {
+        triggerBotWorkerAutoSync(false).then((changed) => {
+          if (changed) {
+            dbGetShopeeOrders(50000, true).then(setShopeeOrders).catch(() => {});
+          }
+        });
       }
     } catch (err: any) {
       console.error(err);
@@ -1142,18 +1179,20 @@ export default function AdminPanel({ currentLang, onInstallApp, onSwitchToAdminS
         });
       }).catch(err => console.error(err));
 
-      dbGetShopeeOrders().then(shopeeData => {
-        setShopeeOrders(prev => {
-          if (!prev || prev.length === 0) return shopeeData;
-          return shopeeData.map(newItem => {
-            const lock = recentLocalStatusUpdates.current.get(newItem.id);
-            if (lock && (now - lock.timestamp < 60000)) {
-              return { ...newItem, status: lock.status as any };
-            }
-            return newItem;
+      triggerBotWorkerAutoSync(false).then((changed) => {
+        dbGetShopeeOrders(50000, changed).then(shopeeData => {
+          setShopeeOrders(prev => {
+            if (!prev || prev.length === 0) return shopeeData;
+            return shopeeData.map(newItem => {
+              const lock = recentLocalStatusUpdates.current.get(newItem.id);
+              if (lock && (now - lock.timestamp < 60000)) {
+                return { ...newItem, status: lock.status as any };
+              }
+              return newItem;
+            });
           });
-        });
-      }).catch(err => console.error(err));
+        }).catch(err => console.error(err));
+      });
 
       dbGetMapsReviews().then(mapsData => {
         setMapsReviews(prev => {
@@ -1908,6 +1947,7 @@ export default function AdminPanel({ currentLang, onInstallApp, onSwitchToAdminS
       const q = searchShopee.toLowerCase();
       return (
         (o.id || '').toLowerCase().includes(q) ||
+        (o.work_order || '').toLowerCase().includes(q) ||
         (o.store_name || '').toLowerCase().includes(q) ||
         (o.buyer_name || '').toLowerCase().includes(q) ||
         (o.service_type || '').toLowerCase().includes(q) ||
@@ -3068,7 +3108,7 @@ export default function AdminPanel({ currentLang, onInstallApp, onSwitchToAdminS
                           const formatStr = getShopeeOrderFormattedText(order);
                           return (
                           <tr key={order.id} className="hover:bg-slate-50/30 transition-colors">
-                            {/* ID and Date */}
+                            {/* ID and Date + No Order */}
                             <td className="px-4 py-3 font-mono">
                               <span className="font-bold text-slate-900 block truncate" title={order.id}>
                                 {order.id.slice(0, 8)}...
@@ -3080,6 +3120,16 @@ export default function AdminPanel({ currentLang, onInstallApp, onSwitchToAdminS
                                   hour: '2-digit',
                                   minute: '2-digit'
                                 })}
+                              </span>
+                              <span
+                                className={`text-[9px] font-bold block mt-1 px-1.5 py-0.5 rounded border w-fit ${
+                                  order.work_order?.trim()
+                                    ? 'bg-indigo-50 text-indigo-700 border-indigo-200/80'
+                                    : 'bg-slate-50 text-slate-400 border-slate-200/70'
+                                }`}
+                                title="No Order Sheet"
+                              >
+                                No Order: {order.work_order?.trim() ? order.work_order.trim() : '-'}
                               </span>
                               {order.created_by && (
                                 <span className="text-[9px] text-orange-600 font-bold block mt-1 bg-orange-50 px-1.5 py-0.5 rounded border border-orange-100/50 w-fit">
@@ -3149,23 +3199,32 @@ export default function AdminPanel({ currentLang, onInstallApp, onSwitchToAdminS
 
                             {/* Worker (Read-only from WA/Sosmed Bot Sheet) */}
                             <td className="px-3 py-3 text-center">
-                              {order.worker_id ? (
-                                <div className="inline-flex flex-col items-center gap-0.5">
-                                  <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-50 text-emerald-800 border border-emerald-200 text-[10px] font-black capitalize">
-                                    <CheckCircle2 className="h-3 w-3 text-emerald-600 shrink-0" />
-                                    <span className="truncate max-w-[90px]" title={order.worker_id}>{order.worker_id}</span>
-                                  </span>
-                                  <span className="text-[9px] text-slate-400 font-medium">Take WA / Sheet</span>
-                                </div>
-                              ) : (
-                                <div className="inline-flex flex-col items-center gap-0.5">
-                                  <span className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-amber-50 text-amber-700 border border-amber-200 text-[10px] font-bold">
-                                    <Clock className="h-3 w-3 text-amber-500 shrink-0" />
-                                    <span>Menunggu Take</span>
-                                  </span>
-                                  <span className="text-[9px] text-slate-400 font-medium">Auto dari Sheet</span>
-                                </div>
-                              )}
+                              {(() => {
+                                const cleanWorker = (order.worker_id || '').trim();
+                                const hasWorker = Boolean(
+                                  cleanWorker &&
+                                  cleanWorker !== '-' &&
+                                  cleanWorker.toLowerCase() !== 'null' &&
+                                  cleanWorker.toLowerCase() !== 'none'
+                                );
+                                return hasWorker ? (
+                                  <div className="inline-flex flex-col items-center gap-0.5">
+                                    <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-50 text-emerald-800 border border-emerald-200 text-[10px] font-black capitalize">
+                                      <CheckCircle2 className="h-3 w-3 text-emerald-600 shrink-0" />
+                                      <span className="truncate max-w-[90px]" title={cleanWorker}>{cleanWorker}</span>
+                                    </span>
+                                    <span className="text-[9px] text-slate-400 font-medium">Take WA / Sheet</span>
+                                  </div>
+                                ) : (
+                                  <div className="inline-flex flex-col items-center gap-0.5">
+                                    <span className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-amber-50 text-amber-700 border border-amber-200 text-[10px] font-bold">
+                                      <Clock className="h-3 w-3 text-amber-500 shrink-0" />
+                                      <span>Menunggu Take</span>
+                                    </span>
+                                    <span className="text-[9px] text-slate-400 font-medium">Auto dari Sheet</span>
+                                  </div>
+                                );
+                              })()}
                             </td>
 
                             {/* Actions */}
