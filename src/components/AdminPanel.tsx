@@ -3052,14 +3052,13 @@ export default function AdminPanel({ currentLang, onInstallApp, onSwitchToAdminS
                 <div className="overflow-x-auto">
                   <table className="w-full text-left border-collapse table-fixed min-w-[1060px]">
                     <colgroup>
-                      <col className="w-[11%]" />
+                      <col className="w-[15%]" />
                       <col className="w-[13%]" />
                       <col className="w-[13%]" />
                       <col className="w-[7%]" />
-                      <col className="w-[19%]" />
+                      <col className="w-[23%]" />
                       <col className="w-[13%]" />
-                      <col className="w-[11%]" />
-                      <col className="w-[13%]" />
+                      <col className="w-[16%]" />
                     </colgroup>
                     <thead>
                       <tr className="bg-slate-50/20 border-b border-slate-100 text-slate-400 text-[10px] font-black uppercase tracking-wider">
@@ -3068,7 +3067,6 @@ export default function AdminPanel({ currentLang, onInstallApp, onSwitchToAdminS
                         <th className="px-4 py-3">Jenis Jasa</th>
                         <th className="px-4 py-3">Slot/Pcs</th>
                         <th className="px-4 py-3">Target & Format</th>
-                        <th className="px-4 py-3">Work Order</th>
                         <th className="px-4 py-3 text-center">Worker</th>
                         <th className="px-4 py-3 text-center">Aksi</th>
                       </tr>
@@ -3076,7 +3074,7 @@ export default function AdminPanel({ currentLang, onInstallApp, onSwitchToAdminS
                     <tbody className="divide-y divide-slate-100 text-xs text-slate-700">
                       {filteredShopeeOrders.length === 0 ? (
                         <tr>
-                          <td colSpan={8} className="px-6 py-12 text-center text-slate-500 font-sans">
+                          <td colSpan={7} className="px-6 py-12 text-center text-slate-500 font-sans">
                             <div className="flex flex-col items-center justify-center gap-2">
                               <Search className="h-8 w-8 text-slate-300 mb-1" />
                               <p className="font-semibold text-sm">Tidak ada pesanan Shopee ditemukan.</p>
@@ -3121,16 +3119,16 @@ export default function AdminPanel({ currentLang, onInstallApp, onSwitchToAdminS
                                   minute: '2-digit'
                                 })}
                               </span>
-                              <span
-                                className={`text-[9px] font-bold block mt-1 px-1.5 py-0.5 rounded border w-fit ${
-                                  order.work_order?.trim()
-                                    ? 'bg-indigo-50 text-indigo-700 border-indigo-200/80'
-                                    : 'bg-slate-50 text-slate-400 border-slate-200/70'
-                                }`}
-                                title="No Order Sheet"
-                              >
-                                No Order: {order.work_order?.trim() && !/^[-–—]+$/.test(order.work_order.trim()) ? order.work_order.trim() : 'Belum tersinkron'}
-                              </span>
+                              <label className="mt-1 block max-w-[10rem]">
+                                <span className="text-[9px] font-semibold text-slate-500">No Order</span>
+                                <DebouncedTextarea
+                                  rows={1}
+                                  value={order.work_order?.trim() && !/^[-–—]+$/.test(order.work_order.trim()) ? order.work_order : ''}
+                                  onSave={(val) => handleUpdateShopeeWorkOrder(order.id, val)}
+                                  placeholder="Belum tersinkron"
+                                  className="block w-full resize-none rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 text-[10px] font-semibold text-indigo-700 outline-none placeholder:text-slate-500 focus:border-indigo-500 disabled:cursor-not-allowed"
+                                />
+                              </label>
                               {order.created_by && (
                                 <span className="text-[9px] text-orange-600 font-bold block mt-1 bg-orange-50 px-1.5 py-0.5 rounded border border-orange-100/50 w-fit">
                                   diinput oleh {getSlotIndicatorName(order.created_by)}
@@ -3186,17 +3184,6 @@ export default function AdminPanel({ currentLang, onInstallApp, onSwitchToAdminS
                                 <span>{copiedShopeeId === order.id ? 'Tersalin!' : 'Salin Format'}</span>
                               </button>
                             </td>
-
-                            {/* Work Order text input column */}
-                            <td className="px-4 py-3">
-                              <DebouncedTextarea
-                                value={order.work_order || ''}
-                                onSave={(val) => handleUpdateShopeeWorkOrder(order.id, val)}
-                                placeholder="Tulis instruksi kerja..."
-                                className="w-full h-12 rounded-lg border border-slate-200 px-2 py-1 text-[10px] font-sans outline-none focus:border-blue-500 resize-none bg-slate-50 hover:bg-white focus:bg-white transition-all text-slate-700 font-sans"
-                              />
-                            </td>
-
                             {/* Worker (Read-only from WA/Sosmed Bot Sheet) */}
                             <td className="px-3 py-3 text-center">
                               {(() => {

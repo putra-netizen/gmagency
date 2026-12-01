@@ -2224,14 +2224,13 @@ Format Chat : ${data.notes || '-'}`;
                 <div className="overflow-x-auto">
                   <table className="w-full text-left border-collapse table-fixed min-w-[1120px]">
                     <colgroup>
+                      <col className="w-[14%]" />
                       <col className="w-[9%]" />
                       <col className="w-[9%]" />
-                      <col className="w-[9%]" />
                       <col className="w-[10%]" />
                       <col className="w-[10%]" />
-                      <col className="w-[10%]" />
-                      <col className="w-[15%]" />
-                      <col className="w-[10%]" />
+                      <col className="w-[12%]" />
+                      <col className="w-[18%]" />
                       <col className="w-[9%]" />
                       <col className="w-[9%]" />
                     </colgroup>
@@ -2244,7 +2243,6 @@ Format Chat : ${data.notes || '-'}`;
                         <th className="px-4 py-3.5">Target</th>
                         <th className="px-4 py-3.5">Notes</th>
                         <th className="px-4 py-3.5">Format Pesanan</th>
-                        <th className="px-4 py-3.5">Work Order</th>
                         <th className="px-3 py-3.5 text-center">Worker</th>
                         <th className="px-3 py-3.5 text-center">Aksi</th>
                       </tr>
@@ -2252,7 +2250,7 @@ Format Chat : ${data.notes || '-'}`;
                     <tbody className="divide-y divide-slate-100 text-xs text-slate-700">
                       {filteredShopeeOrders.length === 0 ? (
                         <tr>
-                          <td colSpan={10} className="px-4 py-12 text-center text-slate-400 font-semibold font-sans">
+                          <td colSpan={9} className="px-4 py-12 text-center text-slate-400 font-semibold font-sans">
                             {searchShopee ? 'Tidak ada hasil pencarian yang cocok.' : 'Belum ada pesanan shopee manual dimasukkan.'}
                           </td>
                         </tr>
@@ -2273,16 +2271,17 @@ Format Chat : ${data.notes || '-'}`;
                                     minute: '2-digit'
                                   })}
                                 </span>
-                                <span
-                                  className={`text-[9px] font-bold block mt-1 px-1.5 py-0.5 rounded border w-fit ${
-                                    order.work_order?.trim()
-                                      ? 'bg-indigo-50 text-indigo-700 border-indigo-200/80'
-                                      : 'bg-slate-50 text-slate-400 border-slate-200/70'
-                                  }`}
-                                  title="No Order Sheet"
-                                >
-                                  No Order: {order.work_order?.trim() && !/^[-–—]+$/.test(order.work_order.trim()) ? order.work_order.trim() : 'Belum tersinkron'}
-                                </span>
+                                <label className="mt-1 block max-w-[10rem]">
+                                  <span className="text-[9px] font-semibold text-slate-500">No Order</span>
+                                  <DebouncedTextarea
+                                    rows={1}
+                                    value={order.work_order?.trim() && !/^[-–—]+$/.test(order.work_order.trim()) ? order.work_order : ''}
+                                    onSave={val => handleUpdateWorkOrder(order.id, val)}
+                                    placeholder="Belum tersinkron"
+                                    disabled={order.created_by !== undefined && !isSameInputer(order.created_by, currentAdminUser)}
+                                    className="block w-full resize-none rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 text-[10px] font-semibold text-indigo-700 outline-none placeholder:text-slate-500 focus:border-indigo-500 disabled:cursor-not-allowed"
+                                  />
+                                </label>
                                 <div className="flex flex-col gap-1 mt-1">
                                   <span className={`text-[8px] font-black px-1.5 py-0.5 rounded-md inline-block w-fit ${
                                     isSosmed 
@@ -2363,21 +2362,6 @@ Format Chat : ${data.notes || '-'}`;
                                 </div>
                               </td>
 
-                              {/* Work Order text field */}
-                              <td className="px-4 py-3">
-                                <DebouncedTextarea
-                                  rows={2}
-                                  placeholder="Input work order..."
-                                  value={order.work_order || ''}
-                                  onSave={val => handleUpdateWorkOrder(order.id, val)}
-                                  disabled={order.created_by !== undefined && !isSameInputer(order.created_by, currentAdminUser)}
-                                  className={`w-full rounded-xl border border-slate-200 p-2 text-[10px] font-medium text-slate-800 outline-none focus:border-orange-500 focus:ring-1 focus:ring-orange-500/20 font-sans resize-y min-h-[50px] ${
-                                    order.created_by && !isSameInputer(order.created_by, currentAdminUser) 
-                                      ? 'bg-slate-50 cursor-not-allowed text-slate-450' 
-                                      : 'bg-white'
-                                  }`}
-                                />
-                              </td>
 
                               {/* Worker (Read-only from WA/Sosmed Bot Sheet) */}
                               <td className="px-3 py-3 text-center">
