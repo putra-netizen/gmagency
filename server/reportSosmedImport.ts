@@ -2086,6 +2086,7 @@ export interface WorkerSyncParams {
   autoCreateMinWibDate?: string;
   dryRun?: boolean;
   prebuiltTabs?: ParsedSheetTabResult[];
+  strictSheetRows?: boolean;
 }
 
 export interface WorkerSyncMatchedItem {
@@ -2382,6 +2383,7 @@ export async function syncWorkersFromBotSheets(
 
   const usedOrderIds = new Set<string>();
   const seenExistingIds = new Set(existingOrders.map((o) => o.id));
+  const sheetOccurrences = new Map<string, number>();
   const matchedItems: WorkerSyncMatchedItem[] = [];
   const unmatchedItems: WorkerSyncUnmatchedItem[] = [];
   const tabsRead: string[] = [];
@@ -2430,24 +2432,41 @@ export async function syncWorkersFromBotSheets(
       const parsedDate = parseFlexibleWibDate(rawDateVal);
       const wibDate = parsedDate.wibDate;
 
-      if (minWibDate && wibDate && wibDate < minWibDate) {
+      if ((params.strictSheetRows && (!wibDate || !cleanWorkerValue(sheetOrderNo))) ||
+          (minWibDate && wibDate && wibDate < minWibDate)) {
         filteredOutOldRows++;
         continue;
       }
 
       const qtyRaw = getCell(cols.qtyIdx);
-      const quantity = parseInt(qtyRaw.replace(/[^\d]/g, ''), 10) || 1;
+      const quantity = params.strictSheetRows
+        ? qtyRaw.split('+').reduce((sum, part) => sum + (parseInt(part.replace(/[^\d]/g, ''), 10) || 0), 0)
+        : parseInt(qtyRaw.replace(/[^\d]/g, ''), 10) || 1;
       const linkInfo = normalizeTargetLink(targetLink);
       const normSheetStore = normalizeName(storeName);
       const normSheetBuyer = normalizeName(buyerName);
       const sheetOrderType: 'REPORT_ALL_SOSMED' | 'SPAM_WA' =
-        isSpamTab && !isSosmedRow({ orderTypeRaw: '', serviceType, targetLink, sourceTab: tab.tabName })
+        params.strictSheetRows ? (isSpamTab ? 'SPAM_WA' : 'REPORT_ALL_SOSMED')
+        : isSpamTab && !isSosmedRow({ orderTypeRaw: '', serviceType, targetLink, sourceTab: tab.tabName })
           ? 'SPAM_WA'
           : (serviceType.toUpperCase().includes('SPAM') || isSpamTab ? 'SPAM_WA' : 'REPORT_ALL_SOSMED');
+
+      const occurrenceKey = JSON.stringify([tab.tabName, wibDate, sheetOrderNo, normSheetStore, normSheetBuyer, linkInfo.canonicalUrl, quantity]);
+      const occurrence = (sheetOccurrences.get(occurrenceKey) || 0) + 1;
+      sheetOccurrences.set(occurrenceKey, occurrence);
 
       const candidates: Array<{ ex: typeof indexedOrders[number]; score: number; reason: string }> = [];
       for (const ex of indexedOrders) {
         if (usedOrderIds.has(ex.order.id)) continue;
+        if (params.strictSheetRows) {
+          const knownNo = cleanWorkerValue(ex.order.work_order);
+          const sameNo = knownNo.toUpperCase() === sheetOrderNo.toUpperCase();
+          if (ex.order.order_type !== sheetOrderType || ex.wibDate !== wibDate ||
+              Number(ex.order.quantity) !== quantity || ex.normStore !== normSheetStore || ex.normBuyer !== normSheetBuyer ||
+              ex.linkInfo.canonicalUrl !== linkInfo.canonicalUrl || (knownNo ? !sameNo : !linkInfo.canonicalUrl)) continue;
+          candidates.push({ ex, score: sameNo ? 2 : 1, reason: sameNo ? 'No Order dan baris spreadsheet cocok' : 'Tanggal WIB, target, toko, klien, dan jumlah cocok' });
+          continue;
+        }
         if (minWibDate && ex.wibDate && ex.wibDate < minWibDate && !(sheetOrderNo && ex.normWorkOrder === sheetOrderNo.toUpperCase())) {
           continue;
         }
@@ -2468,7 +2487,8 @@ export async function syncWorkersFromBotSheets(
 
       candidates.sort((a, b) => b.score - a.score);
 
-      if (candidates.length === 0) {
+      const tied = candidates.length > 1 && candidates[0].score === candidates[1].score;
+      if (candidates.length === 0 || (params.strictSheetRows && tied && candidates[0].score === 1)) {
         // Sheet-first order: write it to GM Web if eligible under autoCreateMissing & autoCreateMinWibDate!
         const eligibleForCreate =
           autoCreateMissing &&
@@ -2476,7 +2496,7 @@ export async function syncWorkersFromBotSheets(
           (!autoCreateMinWibDate || !wibDate || wibDate >= autoCreateMinWibDate);
 
         if (eligibleForCreate) {
-          const detId = buildBotSheetDeterministicId({
+          let detId = buildBotSheetDeterministicId({
             sheetTab: tab.tabName,
             sheetOrderNo,
             wibDate,
@@ -2485,6 +2505,10 @@ export async function syncWorkersFromBotSheets(
             targetLink,
             quantity,
           });
+          if (params.strictSheetRows && (seenExistingIds.has(detId) || occurrence > 1)) {
+            const digest = crypto.createHash('sha256').update(occurrenceKey + '|' + occurrence).digest('hex').slice(0, 20);
+            detId = `shp-bot-${isSpamTab ? 'wa' : 'sosmed'}-${digest}`;
+          }
 
           if (!seenExistingIds.has(detId)) {
             const effectiveService = serviceType || (sheetOrderType === 'SPAM_WA' ? 'Chat' : 'Report Sosmed');
@@ -2608,7 +2632,7 @@ export async function syncWorkersFromBotSheets(
         continue;
       }
 
-      if (candidates.length > 1 && candidates[0].score === candidates[1].score) {
+      if (tied && !(params.strictSheetRows && candidates[0].score === 2)) {
         ambiguousCount++;
         matchedItems.push({
           sheetTab: tab.tabName,
@@ -2638,10 +2662,10 @@ export async function syncWorkersFromBotSheets(
       const prevWo = (winner.ex.order.work_order || '').trim();
       const patch: { worker_id?: string; work_order?: string } = {};
 
-      if (workerId && workerId !== prevWorker) {
+      if (workerId && (params.strictSheetRows ? !prevWorker : workerId !== prevWorker)) {
         patch.worker_id = workerId;
       }
-      if (sheetOrderNo && !prevWo) {
+      if (sheetOrderNo && !cleanWorkerValue(prevWo)) {
         patch.work_order = sheetOrderNo;
       }
 
