@@ -31,9 +31,13 @@ import {
   createSupabaseImportAdapter,
   generateImportPreview,
   executeConfirmImport,
+  syncWorkersFromBotSheets,
+  matchWebhookShopeeOrder,
+  DEFAULT_WORKER_BOT_CUTOFF_WIB,
   isAllowedGoogleSheetUrl,
   isSosmedRow,
   parseFlexibleWibDate,
+  SpreadsheetTabPreference,
 } from './server/reportSosmedImport';
 
 const DEFAULT_SUPABASE_URL = 'https://bqzeriisoekksdkceciy.supabase.co';
@@ -1931,6 +1935,19 @@ function parseServerCsvToRecords(csvText: string): Record<string, string>[] {
   return results;
 }
 
+const parseImportTabPref = (raw: any): SpreadsheetTabPreference => {
+  if (
+    raw === 'KELOLADATA' ||
+    raw === 'shopee_orders' ||
+    raw === 'REPORT ALL SOSMED' ||
+    raw === 'JASA SPAM WHATSAPP' ||
+    raw === 'BOT_BOTH'
+  ) {
+    return raw;
+  }
+  return 'auto';
+};
+
 // 5.1 REPORT SOSMED PREVIEW & IDEMPOTENT CONFIRM IMPORT (SUPABASE + gm_pay_order_status)
 app.post('/api/imports/report-sosmed/preview', requireRole('admin', 'adminshp'), async (req: AuthenticatedRequest, res) => {
   try {
@@ -1949,7 +1966,7 @@ app.post('/api/imports/report-sosmed/preview', requireRole('admin', 'adminshp'),
     const preview = await generateImportPreview(adapter, {
       sourceType,
       sheetUrl,
-      tabName: body.tabName === 'KELOLADATA' || body.tabName === 'shopee_orders' ? body.tabName : 'auto',
+      tabName: parseImportTabPref(body.tabName),
       csvText: typeof body.csvText === 'string' ? body.csvText : '',
       sourceName: sanitizeText(body.sourceName || (sourceType === 'paste' ? 'paste-csv' : 'upload-csv'), 200),
       defaultDate: typeof body.defaultDate === 'string' ? body.defaultDate.trim() : undefined,
@@ -1990,7 +2007,7 @@ app.post('/api/imports/report-sosmed/confirm', requireRole('admin', 'adminshp'),
     const result = await executeConfirmImport(adapter, {
       sourceType,
       sheetUrl,
-      tabName: body.tabName === 'KELOLADATA' || body.tabName === 'shopee_orders' ? body.tabName : 'auto',
+      tabName: parseImportTabPref(body.tabName),
       csvText: typeof body.csvText === 'string' ? body.csvText : '',
       sourceName: sanitizeText(body.sourceName || (sourceType === 'paste' ? 'paste-csv' : 'upload-csv'), 200),
       defaultDate: typeof body.defaultDate === 'string' ? body.defaultDate.trim() : undefined,
@@ -2008,6 +2025,8 @@ app.post('/api/imports/report-sosmed/confirm', requireRole('admin', 'adminshp'),
       return res.status(result.failedCount > 0 || !adapter.hasSecretKey() ? 500 : 400).json(result);
     }
 
+    clearServerSupabaseCache('shopee_orders');
+    clearServerSupabaseCache('shopee-orders');
     return res.json(result);
   } catch (err: any) {
     console.error('Report Sosmed confirm error:', err);
@@ -2019,6 +2038,107 @@ app.post('/api/imports/report-sosmed/confirm', requireRole('admin', 'adminshp'),
       failedCount: 1,
       results: [],
       error: err?.message || 'Gagal mengonfirmasi impor Report Sosmed.',
+    });
+  }
+});
+
+// 5.1b WORKER SHEET SYNC (REPORT ALL SOSMED & JASA SPAM WHATSAPP -> shopee_orders.worker_id + work_order)
+app.get('/api/settings/worker-sheet', requireRole('admin', 'adminshp'), (req, res) => {
+  const db = readDatabase();
+  const cfg = db.worker_sheet_config || {};
+  res.json({
+    sheetUrl: cfg.sheetUrl || '',
+    minWibDate: cfg.minWibDate || DEFAULT_WORKER_BOT_CUTOFF_WIB,
+    lastSyncedAt: cfg.lastSyncedAt || null,
+  });
+});
+
+app.post('/api/settings/worker-sheet', requireRole('admin', 'adminshp'), (req, res) => {
+  const sheetUrl = typeof req.body?.sheetUrl === 'string' ? req.body.sheetUrl.trim() : '';
+  if (sheetUrl && !isAllowedGoogleSheetUrl(sheetUrl)) {
+    return res.status(400).json({ error: 'URL Spreadsheet tidak valid. Gunakan https://docs.google.com/... atau script.google.com.' });
+  }
+  const minWibDate = typeof req.body?.minWibDate === 'string' ? req.body.minWibDate.trim() : DEFAULT_WORKER_BOT_CUTOFF_WIB;
+  const db = readDatabase();
+  db.worker_sheet_config = {
+    ...(db.worker_sheet_config || {}),
+    sheetUrl,
+    minWibDate,
+  };
+  writeDatabase(db);
+  return res.json({ success: true, ...db.worker_sheet_config });
+});
+
+app.post('/api/shopee_orders/sync-workers', requireRole('admin', 'adminshp'), async (req, res) => {
+  try {
+    const body = req.body || {};
+    const sourceType = body.sourceType === 'sheet_url' || body.sourceType === 'paste' ? body.sourceType : 'csv';
+    const sheetUrl = typeof body.sheetUrl === 'string' ? body.sheetUrl.trim() : '';
+
+    if (sourceType === 'sheet_url' && !isAllowedGoogleSheetUrl(sheetUrl)) {
+      return res.status(400).json({
+        success: false,
+        error: 'URL Google Spreadsheet tidak valid. Gunakan link HTTPS docs.google.com atau script.google.com.',
+      });
+    }
+
+    const adapter = createSupabaseImportAdapter();
+    const minWibDate = typeof body.minWibDate === 'string' ? body.minWibDate.trim() : DEFAULT_WORKER_BOT_CUTOFF_WIB;
+    const dryRun = Boolean(body.dryRun);
+
+    const result = await syncWorkersFromBotSheets(adapter, {
+      sourceType,
+      sheetUrl,
+      tabName: parseImportTabPref(body.tabName || 'BOT_BOTH'),
+      csvText: typeof body.csvText === 'string' ? body.csvText : '',
+      sosmedCsvText: typeof body.sosmedCsvText === 'string' ? body.sosmedCsvText : '',
+      spamWaCsvText: typeof body.spamWaCsvText === 'string' ? body.spamWaCsvText : '',
+      minWibDate,
+      dryRun,
+    });
+
+    if (!dryRun && (result.updatedWorkersCount > 0 || result.updatedWorkOrdersCount > 0)) {
+      clearServerSupabaseCache('shopee_orders');
+      clearServerSupabaseCache('shopee-orders');
+
+      // Mirror updates into local db.json cache & save configured sheetUrl if provided
+      const db = readDatabase();
+      if (!db.shopee_orders) db.shopee_orders = [];
+      for (const item of result.matchedItems) {
+        if (item.status === 'UPDATED') {
+          const idx = db.shopee_orders.findIndex((o: any) => o.id === item.matchedOrderId);
+          if (idx !== -1) {
+            if (item.nextWorker) db.shopee_orders[idx].worker_id = item.nextWorker;
+            if (item.workOrderUpdated) db.shopee_orders[idx].work_order = item.workOrderUpdated;
+          }
+        }
+      }
+      if (sourceType === 'sheet_url' && sheetUrl) {
+        db.worker_sheet_config = {
+          ...(db.worker_sheet_config || {}),
+          sheetUrl,
+          minWibDate,
+          lastSyncedAt: new Date().toISOString(),
+        };
+      }
+      writeDatabase(db);
+    } else if (sourceType === 'sheet_url' && sheetUrl && body.saveConfig) {
+      const db = readDatabase();
+      db.worker_sheet_config = {
+        ...(db.worker_sheet_config || {}),
+        sheetUrl,
+        minWibDate,
+        lastSyncedAt: db.worker_sheet_config?.lastSyncedAt || null,
+      };
+      writeDatabase(db);
+    }
+
+    return res.status(result.success ? 200 : 500).json(result);
+  } catch (err: any) {
+    console.error('Worker sheet sync error:', err);
+    return res.status(400).json({
+      success: false,
+      error: err?.message || 'Gagal menyinkronkan worker dari Sheet REPORT ALL SOSMED & JASA SPAM WHATSAPP.',
     });
   }
 });
@@ -2264,7 +2384,7 @@ app.post('/api/sheets/sync-from-url', requireAuth, async (req, res) => {
           const rawOrderNo = getSVal(['no order', 'no. order', 'nomor order', 'work_order', 'work order', 'wo'], ['no order', 'nomor order', 'work order'], ['order_type']);
           const rawStore = getSVal(['store_name', 'nama toko', 'store', 'toko'], ['nama toko', 'store', 'toko']);
           const rawBuyer = getSVal(['buyer_name', 'nama klien', 'klien', 'pembeli', 'buyer'], ['nama klien', 'klien', 'pembeli', 'buyer']);
-          const rawTarget = getSVal(['target_link', 'link target', 'target link', 'link'], ['target link', 'link target', 'target']);
+          const rawTarget = getSVal(['target_link', 'link target', 'target link', 'no target', 'nomor target', 'nomer target', 'link'], ['target link', 'link target', 'no target', 'target'], ['link bukti', 'bukti', 'proof']);
 
           if (!rawId && !rawOrderNo && !rawStore && !rawBuyer && !rawTarget) continue;
 
@@ -2507,30 +2627,116 @@ app.post('/api/sheets/test-webhook', requireAuth, async (req, res) => {
   }
 });
 
-// 5.6 WEBHOOK UNTUK REAL-TIME 2-WAY SYNC DARI GOOGLE APPS SCRIPT (onEdit)
+// 5.6 WEBHOOK UNTUK REAL-TIME 2-WAY SYNC DARI GOOGLE APPS SCRIPT (onEdit / BOT WA SHEETS)
 app.post('/api/sheets/webhook', async (req, res) => {
   try {
-    const { type, action, row_id, status, reviewer_accounts, proof_link, notes, target_count, worker_id, work_order } = req.body;
-    if (!row_id) {
-      return res.status(400).json({ error: 'row_id wajib disertakan.' });
+    const body = req.body || {};
+    const {
+      type,
+      sheet_name,
+      row_id,
+      no_order,
+      status,
+      reviewer_accounts,
+      proof_link,
+      notes,
+      target_count,
+      worker_id,
+      worker,
+      work_order,
+      target_link,
+      no_target,
+      store_name,
+      buyer_name,
+      quantity,
+      tanggal,
+    } = body;
+
+    const effectiveNoOrder = no_order || work_order || '';
+    const effectiveTarget = target_link || no_target || '';
+    const isBotSheetType =
+      type === 'shopee_orders' ||
+      type === 'REPORT_ALL_SOSMED' ||
+      type === 'SPAM_WA' ||
+      type === 'JASA_SPAM_WHATSAPP' ||
+      String(sheet_name || '').toUpperCase() === 'REPORT ALL SOSMED' ||
+      String(sheet_name || '').toUpperCase() === 'JASA SPAM WHATSAPP' ||
+      String(row_id || '').startsWith('shp-');
+
+    if (!row_id && !(isBotSheetType && (effectiveNoOrder || effectiveTarget || (store_name && buyer_name)))) {
+      return res.status(400).json({ error: 'row_id atau identitas order (no_order / target / store+buyer) wajib disertakan.' });
     }
 
     const db = readDatabase();
 
-    if (type === 'shopee_orders' || String(row_id).startsWith('shp-')) {
+    if (isBotSheetType) {
       if (!db.shopee_orders) db.shopee_orders = [];
       const updatePayload: any = {};
-      if (status !== undefined) updatePayload.status = status;
-      if (worker_id !== undefined) updatePayload.worker_id = worker_id;
-      if (work_order !== undefined) updatePayload.work_order = work_order;
-      if (notes !== undefined) updatePayload.notes = notes;
+      if (status !== undefined && String(status).trim() !== '') updatePayload.status = status;
+      const incomingWorker = worker_id !== undefined ? worker_id : worker;
+      if (incomingWorker !== undefined) updatePayload.worker_id = String(incomingWorker).trim();
+      if (effectiveNoOrder) updatePayload.work_order = String(effectiveNoOrder).trim();
+      if (notes !== undefined && String(notes).trim() !== '') updatePayload.notes = notes;
 
-      const idx = db.shopee_orders.findIndex((s: any) => s.id === row_id);
-      if (idx !== -1) {
-        db.shopee_orders[idx] = { ...db.shopee_orders[idx], ...updatePayload };
-        writeDatabase(db);
+      let targetOrderId = String(row_id || '').trim();
+      const adapter = createSupabaseImportAdapter();
+
+      if (!targetOrderId || !targetOrderId.startsWith('shp-')) {
+        try {
+          const liveOrders = await adapter.fetchExistingOrders();
+          const matched = matchWebhookShopeeOrder(liveOrders, {
+            row_id: targetOrderId,
+            no_order: effectiveNoOrder,
+            work_order: work_order,
+            target_link: target_link,
+            no_target: no_target,
+            store_name: store_name,
+            buyer_name: buyer_name,
+            quantity: quantity,
+            tanggal: tanggal,
+            order_type: String(sheet_name || '').toUpperCase().includes('SPAM') || no_target ? 'SPAM_WA' : 'REPORT_ALL_SOSMED',
+          });
+          if (matched) {
+            targetOrderId = matched.id;
+            if (matched.work_order && updatePayload.work_order === undefined) {
+              delete updatePayload.work_order;
+            }
+          }
+        } catch (matchErr) {
+          console.warn('Webhook live Supabase lookup warning:', matchErr);
+        }
       }
-      return res.json({ success: true, message: `Webhook: Baris Shopee ${row_id} berhasil diperbarui.` });
+
+      if (targetOrderId && supabase && !serverSupabaseFailed) {
+        for (const tbl of ['shopee_orders', 'shopee-orders']) {
+          try {
+            const { error } = await supabase
+              .from(tbl)
+              .update(updatePayload)
+              .eq('id', targetOrderId);
+            if (!error) {
+              clearServerSupabaseCache(tbl);
+              break;
+            }
+          } catch {}
+        }
+      }
+
+      if (targetOrderId) {
+        const idx = db.shopee_orders.findIndex((s: any) => s.id === targetOrderId);
+        if (idx !== -1) {
+          db.shopee_orders[idx] = { ...db.shopee_orders[idx], ...updatePayload };
+          writeDatabase(db);
+        }
+      }
+
+      return res.json({
+        success: true,
+        matchedOrderId: targetOrderId || null,
+        message: targetOrderId
+          ? `Webhook: Order ${targetOrderId} berhasil diperbarui (Worker: ${updatePayload.worker_id || '-'}).`
+          : 'Webhook diterima, namun order yang cocok belum ditemukan di database.',
+      });
     } else {
       const cleanAccounts = reviewer_accounts !== undefined ? parseServerReviewerAccounts(reviewer_accounts) : undefined;
       const updatePayload: any = {};

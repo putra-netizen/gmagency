@@ -77,14 +77,13 @@ import {
 } from '../utils/csvExport';
 import { sanitizeUrl } from '../utils/security';
 import { CsvImportModal } from './CsvImportModal';
+import { WorkerSheetSyncModal } from './WorkerSheetSyncModal';
 
 interface AdminShpPanelProps {
   currentLang: 'id' | 'en';
   onReturnToGmAdmin?: () => void;
   viewAsSlot?: string | null;
 }
-
-const WORKERS = ['rehan', 'deky', 'panca', 'anggun', 'riyanto', 'bintang'];
 
 const getSlotRouteName = (slot: string): string => {
   try {
@@ -413,6 +412,7 @@ export default function AdminShpPanel({ currentLang, onReturnToGmAdmin, viewAsSl
   const [timeFilterShopee, setTimeFilterShopee] = useState<TimeFilterConfig>({ mode: 'all' });
   const [pageShopee, setPageShopee] = useState(1);
   const [isCsvImportModalOpen, setIsCsvImportModalOpen] = useState(false);
+  const [isWorkerSyncModalOpen, setIsWorkerSyncModalOpen] = useState(false);
 
   // States for REVIEW MAPS tab ('maps')
   const [searchMaps, setSearchMaps] = useState('');
@@ -1095,20 +1095,6 @@ Format Chat : ${data.notes || '-'}`;
     } catch (err) {
       console.error(err);
       toast.error(currentLang === 'id' ? `Gagal menambah order: ${err instanceof Error ? err.message : String(err)}` : `Failed to create order: ${err instanceof Error ? err.message : String(err)}`);
-    }
-  };
-
-  // Assign/update worker on created Shopee Order
-  const handleAssignWorker = async (id: string, workerId: string) => {
-    try {
-      const updated = await dbUpdateShopeeOrder(id, { worker_id: workerId || undefined });
-      setShopeeOrders(prev => prev.map(o => o.id === id ? updated : o));
-      if (currentAdminUser) {
-        logAdminShpAction(currentAdminUser, 'Assign Worker', `Menugaskan worker "${workerId || 'None'}" untuk order ID: ${id}`);
-      }
-    } catch (err) {
-      console.error(err);
-      toast.error('Gagal memperbarui worker.');
     }
   };
 
@@ -2105,7 +2091,16 @@ Format Chat : ${data.notes || '-'}`;
                       Shopee Orders
                     </h3>
                   </div>
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setIsWorkerSyncModalOpen(true)}
+                      className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-bold shadow-sm shadow-indigo-500/20 transition-all cursor-pointer"
+                      title="Sinkronkan kolom Worker & No Order dari sheet REPORT ALL SOSMED & JASA SPAM WHATSAPP (Bot WA)"
+                    >
+                      <Users className="w-3.5 h-3.5" />
+                      <span>Sync Worker Sheet</span>
+                    </button>
                     <button
                       type="button"
                       onClick={() => setIsCsvImportModalOpen(true)}
@@ -2186,17 +2181,18 @@ Format Chat : ${data.notes || '-'}`;
                 </div>
 
                 <div className="overflow-x-auto">
-                  <table className="w-full text-left border-collapse table-fixed min-w-[1000px]">
+                  <table className="w-full text-left border-collapse table-fixed min-w-[1120px]">
                     <colgroup>
+                      <col className="w-[9%]" />
+                      <col className="w-[9%]" />
                       <col className="w-[9%]" />
                       <col className="w-[10%]" />
                       <col className="w-[10%]" />
-                      <col className="w-[11%]" />
-                      <col className="w-[11%]" />
-                      <col className="w-[12%]" />
-                      <col className="w-[16%]" />
-                      <col className="w-[11%]" />
                       <col className="w-[10%]" />
+                      <col className="w-[15%]" />
+                      <col className="w-[10%]" />
+                      <col className="w-[9%]" />
+                      <col className="w-[9%]" />
                     </colgroup>
                     <thead>
                       <tr className="bg-slate-50/50 border-b border-slate-100 text-slate-450 text-[10px] font-bold uppercase tracking-wider">
@@ -2208,13 +2204,14 @@ Format Chat : ${data.notes || '-'}`;
                         <th className="px-4 py-3.5">Notes</th>
                         <th className="px-4 py-3.5">Format Pesanan</th>
                         <th className="px-4 py-3.5">Work Order</th>
-                        <th className="px-4 py-3.5 text-center">Assign Worker</th>
+                        <th className="px-3 py-3.5 text-center">Worker</th>
+                        <th className="px-3 py-3.5 text-center">Aksi</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100 text-xs text-slate-700">
                       {filteredShopeeOrders.length === 0 ? (
                         <tr>
-                          <td colSpan={9} className="px-4 py-12 text-center text-slate-400 font-semibold font-sans">
+                          <td colSpan={10} className="px-4 py-12 text-center text-slate-400 font-semibold font-sans">
                             {searchShopee ? 'Tidak ada hasil pencarian yang cocok.' : 'Belum ada pesanan shopee manual dimasukkan.'}
                           </td>
                         </tr>
@@ -2331,56 +2328,33 @@ Format Chat : ${data.notes || '-'}`;
                                 />
                               </td>
 
-                              {/* Assign Worker Select & Delete Action */}
-                              <td className="px-4 py-3 text-center space-y-2">
-                                <select
-                                  value={order.worker_id || ''}
-                                  onChange={e => handleAssignWorker(order.id, e.target.value)}
-                                  disabled={order.created_by !== undefined && !isSameInputer(order.created_by, currentAdminUser)}
-                                  className={`w-full rounded-lg border border-slate-200 px-2 py-1.5 text-[10px] font-bold text-slate-700 outline-none focus:border-orange-500 cursor-pointer ${
-                                    order.created_by && !isSameInputer(order.created_by, currentAdminUser) 
-                                      ? 'bg-slate-50 cursor-not-allowed text-slate-450' 
-                                      : 'bg-white'
-                                  }`}
-                                >
-                                  <option value="">-- No Worker --</option>
-                                  {WORKERS.map(w => (
-                                    <option key={w} value={w}>{w.toUpperCase()}</option>
-                                  ))}
-                                </select>
+                              {/* Worker (Read-only from WA/Sosmed Bot Sheet) */}
+                              <td className="px-3 py-3 text-center">
+                                {order.worker_id ? (
+                                  <div className="inline-flex flex-col items-center gap-0.5">
+                                    <span className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-emerald-50 text-emerald-800 border border-emerald-200 text-[10px] font-black capitalize">
+                                      <CheckCircle2 className="h-3 w-3 text-emerald-600 shrink-0" />
+                                      <span className="truncate max-w-[80px]" title={order.worker_id}>{order.worker_id}</span>
+                                    </span>
+                                    <span className="text-[9px] text-slate-400 font-medium">Take WA / Sheet</span>
+                                  </div>
+                                ) : (
+                                  <div className="inline-flex flex-col items-center gap-0.5">
+                                    <span className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-amber-50 text-amber-700 border border-amber-200 text-[10px] font-bold">
+                                      <Clock className="h-3 w-3 text-amber-500 shrink-0" />
+                                      <span>Menunggu Take</span>
+                                    </span>
+                                    <span className="text-[9px] text-slate-400 font-medium">Auto dari Sheet</span>
+                                  </div>
+                                )}
+                              </td>
 
-                                <div className="flex items-center justify-between gap-1.5 px-0.5">
-                                  <span className="text-[9px] font-semibold text-slate-400">
-                                    {order.worker_id ? (
-                                      <span className="text-emerald-600 font-bold">Assigned</span>
-                                    ) : (
-                                      <span>Pending</span>
-                                    )}
-                                  </span>
-                                  {(!order.created_by || isSameInputer(order.created_by, currentAdminUser)) && (
-                                    <div className="flex flex-col items-center gap-1">
-                                      <button
-                                        onClick={() => handleDeleteShopeeOrder(order.id)}
-                                        className="p-1 text-red-400 hover:bg-red-50 hover:text-red-600 rounded transition-colors cursor-pointer"
-                                        title="Hapus Order"
-                                      >
-                                        <Trash2 className="h-3.5 w-3.5" />
-                                      </button>
-                                      <button
-                                        onClick={() => handleOpenEditShopee(order)}
-                                        className="p-1 text-blue-400 hover:bg-blue-50 hover:text-blue-600 rounded transition-colors cursor-pointer"
-                                        title="Edit Order"
-                                      >
-                                        <Edit className="h-3.5 w-3.5" />
-                                      </button>
-                                    </div>
-                                  )}
-                                </div>
-
+                              {/* Aksi */}
+                              <td className="px-3 py-3 text-center space-y-1.5">
                                 <button
                                   type="button"
                                   onClick={() => copyToClipboard(formatStr, order.id)}
-                                  className={`w-full mt-1.5 px-2 py-1.5 text-[9px] font-black rounded-lg border flex items-center justify-center gap-1 transition-all cursor-pointer ${
+                                  className={`w-full px-2 py-1.5 text-[9px] font-black rounded-lg border flex items-center justify-center gap-1 transition-all cursor-pointer ${
                                     copiedId === order.id
                                       ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
                                       : 'bg-blue-50 text-blue-700 border-blue-200 hover:bg-blue-100'
@@ -2399,6 +2373,27 @@ Format Chat : ${data.notes || '-'}`;
                                     </>
                                   )}
                                 </button>
+
+                                {(!order.created_by || isSameInputer(order.created_by, currentAdminUser)) && (
+                                  <div className="grid grid-cols-2 gap-1">
+                                    <button
+                                      type="button"
+                                      onClick={() => handleOpenEditShopee(order)}
+                                      className="p-1.5 text-blue-500 hover:bg-blue-50 hover:text-blue-700 rounded-lg border border-dashed border-blue-200 transition-colors cursor-pointer flex items-center justify-center"
+                                      title="Edit Order"
+                                    >
+                                      <Edit className="h-3.5 w-3.5" />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => handleDeleteShopeeOrder(order.id)}
+                                      className="p-1.5 text-red-500 hover:bg-red-50 hover:text-red-700 rounded-lg border border-dashed border-red-200 transition-colors cursor-pointer flex items-center justify-center"
+                                      title="Hapus Order"
+                                    >
+                                      <Trash2 className="h-3.5 w-3.5" />
+                                    </button>
+                                  </div>
+                                )}
                               </td>
                             </tr>
                           );
@@ -3912,6 +3907,15 @@ Format Chat : ${data.notes || '-'}`;
           loadData(true, true);
         }}
         existingOrders={shopeeOrders}
+      />
+
+      {/* Worker Sheet Sync Modal (REPORT ALL SOSMED & JASA SPAM WHATSAPP) */}
+      <WorkerSheetSyncModal
+        isOpen={isWorkerSyncModalOpen}
+        onClose={() => setIsWorkerSyncModalOpen(false)}
+        onSuccess={() => {
+          loadData(true, true);
+        }}
       />
     </div>
   );

@@ -165,7 +165,7 @@ export function CsvImportModal({
   const [sheetUrl, setSheetUrl] = useState(
     'https://docs.google.com/spreadsheets/d/1OQ38cPjGPNcc6G2lQuQLwDlXTQMIqoUvNN0jaWCZwHI/edit'
   );
-  const [tabName, setTabName] = useState<'auto' | 'KELOLADATA' | 'shopee_orders'>('auto');
+  const [tabName, setTabName] = useState<'auto' | 'KELOLADATA' | 'shopee_orders' | 'REPORT ALL SOSMED' | 'JASA SPAM WHATSAPP'>('auto');
   const [rawText, setRawText] = useState('');
   const [fileName, setFileName] = useState('');
   const [selectedDate, setSelectedDate] = useState('');
@@ -399,9 +399,11 @@ export function CsvImportModal({
                 }}
                 className="w-full bg-white border border-slate-200 rounded-xl px-3 py-2 text-xs font-semibold text-slate-800 outline-none focus:border-orange-500"
               >
-                <option value="auto">Otomatis (KELOLADATA + shopee_orders)</option>
+                <option value="auto">Otomatis (KELOLADATA + shopee_orders + Tab Bot)</option>
                 <option value="KELOLADATA">KELOLADATA (Sheet Lama)</option>
                 <option value="shopee_orders">shopee_orders (Format Standar)</option>
+                <option value="REPORT ALL SOSMED">REPORT ALL SOSMED (Tab Bot)</option>
+                <option value="JASA SPAM WHATSAPP">JASA SPAM WHATSAPP (Tab Bot)</option>
               </select>
             </div>
 

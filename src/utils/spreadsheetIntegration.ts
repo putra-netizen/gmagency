@@ -979,8 +979,45 @@ function onEdit(e) {
         payload: JSON.stringify(payloadMaps),
         muteHttpExceptions: true
       });
-    } else if (sheetName === 'shopee_orders' || sheetName.toLowerCase().includes('shopee') || sheetName.toLowerCase().includes('shp')) {
-      var shpValues = sheet.getRange(row, 1, 1, Math.min(12, sheet.getLastColumn())).getValues()[0];
+    } else if (
+      sheetName === 'shopee_orders' ||
+      sheetName === 'REPORT ALL SOSMED' ||
+      sheetName === 'JASA SPAM WHATSAPP' ||
+      sheetName.toLowerCase().includes('shopee') ||
+      sheetName.toLowerCase().includes('shp')
+    ) {
+      var lastCol = sheet.getLastColumn();
+      var hdrs = lastCol > 0 ? sheet.getRange(1, 1, 1, lastCol).getValues()[0] : [];
+      var shpValues = sheet.getRange(row, 1, 1, lastCol).getValues()[0];
+      var colMap = {};
+      for (var h = 0; h < hdrs.length; h++) {
+        colMap[String(hdrs[h] || '').trim().toLowerCase()] = h;
+      }
+
+      var isBotSheet = colMap['worker'] !== undefined && (colMap['no order'] !== undefined || colMap['no target'] !== undefined || colMap['link target'] !== undefined);
+      if (isBotSheet) {
+        var payloadBot = {
+          type: sheetName === 'JASA SPAM WHATSAPP' || colMap['no target'] !== undefined ? 'JASA_SPAM_WHATSAPP' : 'REPORT_ALL_SOSMED',
+          sheet_name: sheetName,
+          action: 'UPDATE_ROW',
+          tanggal: colMap['tanggal'] !== undefined ? shpValues[colMap['tanggal']] : '',
+          no_order: colMap['no order'] !== undefined ? String(shpValues[colMap['no order']] || '').trim() : '',
+          store_name: colMap['nama toko'] !== undefined ? String(shpValues[colMap['nama toko']] || '').trim() : '',
+          buyer_name: colMap['nama klien'] !== undefined ? String(shpValues[colMap['nama klien']] || '').trim() : '',
+          target_link: colMap['link target'] !== undefined ? String(shpValues[colMap['link target']] || '').trim() : '',
+          no_target: colMap['no target'] !== undefined ? String(shpValues[colMap['no target']] || '').trim() : '',
+          quantity: colMap['order'] !== undefined ? shpValues[colMap['order']] : '',
+          worker_id: colMap['worker'] !== undefined ? String(shpValues[colMap['worker']] || '').trim() : ''
+        };
+        UrlFetchApp.fetch(webhookUrl, {
+          method: 'post',
+          contentType: 'application/json',
+          payload: JSON.stringify(payloadBot),
+          muteHttpExceptions: true
+        });
+        return;
+      }
+
       var shpId = String(shpValues[0] || '').trim();
       if (!shpId) return;
 
@@ -1145,6 +1182,7 @@ export function parseGVizResponseToShopeeOrders(gvizData: any): ShopeeOrder[] {
     });
   }
 
+  const hasDetectedHeaders = Object.keys(colMap).length > 0;
   const findIdx = (exactAliases: string[], partialAliases: string[], fallbackIdx: number, exclude: string[] = []): number => {
     for (const exact of exactAliases) {
       if (colMap[exact] !== undefined) return colMap[exact];
@@ -1154,7 +1192,7 @@ export function parseGVizResponseToShopeeOrders(gvizData: any): ShopeeOrder[] {
         if (key.includes(a) && !exclude.some((ex) => key.includes(ex))) return idx;
       }
     }
-    return fallbackIdx;
+    return hasDetectedHeaders ? -1 : fallbackIdx;
   };
 
   const idIdx = findIdx(['row_id', 'id'], ['row_id'], 0);
@@ -1163,7 +1201,7 @@ export function parseGVizResponseToShopeeOrders(gvizData: any): ShopeeOrder[] {
   const buyerIdx = findIdx(['nama klien', 'klien', 'pembeli', 'buyer_name', 'buyer'], ['klien', 'pembeli', 'buyer'], 3);
   const serviceIdx = findIdx(['jenis jasa', 'tipe jasa', 'service_type', 'layanan', 'service', 'spam'], ['jasa', 'layanan', 'service', 'spam'], 4);
   const qtyIdx = findIdx(['jumlah unit', 'jumlah', 'qty', 'quantity', 'slot', 'order'], ['qty', 'jumlah', 'quantity', 'slot'], 5, ['no order', 'nomor order', 'work order', 'order_type']);
-  const targetIdx = findIdx(['link target', 'target link', 'target_link', 'target'], ['link', 'target'], 6);
+  const targetIdx = findIdx(['link target', 'target link', 'target_link', 'no target', 'nomor target', 'nomer target', 'target'], ['link', 'target'], 6, ['link bukti', 'bukti', 'proof']);
   const notesIdx = findIdx(['catatan', 'keterangan', 'notes', 'alasan'], ['catatan', 'keterangan', 'notes'], 7);
   const formattedIdx = findIdx(['formatted_text', 'format', 'pesanan'], ['formatted_text'], 8);
   const workerIdx = findIdx(['worker_id', 'worker', 'pekerja'], ['worker', 'pekerja'], 9);

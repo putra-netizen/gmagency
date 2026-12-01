@@ -2,7 +2,13 @@ import crypto from 'crypto';
 import { createClient, SupabaseClient } from '@supabase/supabase-js';
 import type { ShopeeOrder } from '../src/types';
 
-export type SpreadsheetTabPreference = 'auto' | 'KELOLADATA' | 'shopee_orders';
+export type SpreadsheetTabPreference =
+  | 'auto'
+  | 'KELOLADATA'
+  | 'shopee_orders'
+  | 'REPORT ALL SOSMED'
+  | 'JASA SPAM WHATSAPP'
+  | 'BOT_BOTH';
 export type ImportSourceType = 'sheet_url' | 'csv' | 'paste';
 export type PaymentStatusCanonical = 'PAID' | 'UNPAID' | 'PENDING' | 'PARTIAL' | 'FAILED' | 'UNKNOWN';
 export type AuditStatus =
@@ -137,6 +143,7 @@ export interface ImportStorageAdapter {
     sheetOrderNo: string;
     updatedBy: string;
   }): Promise<{ error: string | null }>;
+  updateShopeeOrderWorker?(id: string, updates: { worker_id?: string; work_order?: string }): Promise<{ error: string | null }>;
 }
 
 const DEFAULT_SUPABASE_URL = 'https://bqzeriisoekksdkceciy.supabase.co';
@@ -360,6 +367,16 @@ export function createSupabaseImportAdapter(): ImportStorageAdapter {
 
       return { error: `Skema tabel gm_pay_order_status tidak cocok atau gagal ditulis: ${lastErr || 'unknown error'}` };
     },
+
+    async updateShopeeOrderWorker(id: string, updates: { worker_id?: string; work_order?: string }): Promise<{ error: string | null }> {
+      const writeClient = adminClient || readClient;
+      const patch: Record<string, any> = {};
+      if (updates.worker_id !== undefined) patch.worker_id = updates.worker_id;
+      if (updates.work_order !== undefined) patch.work_order = updates.work_order;
+      if (Object.keys(patch).length === 0) return { error: null };
+      const { error } = await writeClient.from('shopee_orders').update(patch).eq('id', id);
+      return { error: error ? error.message : null };
+    },
   };
 }
 
@@ -552,9 +569,33 @@ export interface NormalizedLinkInfo {
   isValidUrl: boolean;
 }
 
+export function normalizeIndonesianPhoneDigits(raw: string): string | null {
+  const cleaned = (raw || '')
+    .replace(/[\u200B-\u200F\u202A-\u202E\u2060\uFEFF]/g, '')
+    .replace(/[\u2010-\u2015\u2212]/g, '-')
+    .trim()
+    .replace(/^[oO](8\d)/, '0$1');
+
+  if (!/^\+?[\d\s\-().]{8,}$/.test(cleaned)) return null;
+  const digits = cleaned.replace(/[^\d]/g, '');
+  if (digits.length < 8) return null;
+
+  // Canonicalize Indonesian phone numbers: 08xxx / 8xxx / +628xxx -> 628xxx
+  if (digits.startsWith('08') && digits.length >= 9 && digits.length <= 15) {
+    return `62${digits.slice(1)}`;
+  }
+  if (digits.startsWith('8') && digits.length >= 8 && digits.length <= 14) {
+    return `62${digits}`;
+  }
+  return digits;
+}
+
 export function normalizeTargetLink(raw: string): NormalizedLinkInfo {
-  let clean = (raw || '').trim();
-  if (!clean || clean === '-') {
+  let clean = (raw || '')
+    .replace(/[\u200B-\u200F\u202A-\u202E\u2060\uFEFF]/g, '')
+    .replace(/[\u2010-\u2015\u2212]/g, '-')
+    .trim();
+  if (!clean || clean === '-' || clean === '#ERROR!') {
     return { canonicalUrl: '', hostGroup: '', resourceKey: '', handle: '', isValidUrl: false };
   }
 
@@ -564,11 +605,17 @@ export function normalizeTargetLink(raw: string): NormalizedLinkInfo {
     clean = urlInText[0];
   } else if (/^(www\.|instagram\.com|tiktok\.com|vt\.tiktok\.com|vm\.tiktok\.com|facebook\.com|web\.facebook\.com|m\.facebook\.com|fb\.com|youtube\.com|youtu\.be|x\.com|twitter\.com|threads\.net|shopee\.co\.id)/i.test(clean)) {
     clean = `https://${clean}`;
-  } else if (/^\+?\d[\d\s\-]{7,}$/.test(clean)) {
-    // Phone number target (e.g. SPAM WA)
-    const digits = clean.replace(/[^\d]/g, '');
-    return { canonicalUrl: digits, hostGroup: 'phone', resourceKey: `phone:${digits}`, handle: digits, isValidUrl: false };
   } else {
+    const phoneDigits = normalizeIndonesianPhoneDigits(clean);
+    if (phoneDigits) {
+      return {
+        canonicalUrl: phoneDigits,
+        hostGroup: 'phone',
+        resourceKey: `phone:${phoneDigits}`,
+        handle: phoneDigits,
+        isValidUrl: false,
+      };
+    }
     const fallback = clean.toLowerCase().replace(/\s+/g, '');
     return { canonicalUrl: fallback, hostGroup: 'text', resourceKey: fallback, handle: '', isValidUrl: false };
   }
@@ -922,7 +969,11 @@ export function detectColumns(headers: string[]): ColumnMapping {
   );
   const storeIdx = findCol(['nama toko', 'toko', 'store name', 'store_name', 'store', 'nama st', 'st'], ['toko', 'store']);
   const buyerIdx = findCol(['nama klien', 'klien', 'client', 'client name', 'pembeli', 'nama pembeli', 'buyer name', 'buyer', 'cust', 'nama cust'], ['klien', 'client', 'pembeli', 'buyer', 'cust']);
-  const linkIdx = findCol(['link target', 'target link', 'target_link', 'link', 'target', 'url', 'nomer target'], ['link', 'target']);
+  const linkIdx = findCol(
+    ['link target', 'target link', 'target_link', 'no target', 'nomor target', 'nomer target', 'no. target', 'target wa', 'link', 'target', 'url'],
+    ['link', 'target'],
+    ['link bukti', 'bukti', 'proof']
+  );
   const serviceIdx = findCol(['jenis jasa', 'tipe jasa', 'service type', 'service_type', 'service', 'jasa', 'layanan', 'spam'], ['jasa', 'service', 'layanan', 'spam']);
   const qtyIdx = findCol(
     ['jumlah unit', 'jumlah', 'qty', 'quantity', 'slot', 'order'],
@@ -1062,26 +1113,47 @@ export async function fetchGoogleSheetTabs(
       throw new Error(`Gagal menghubungi Apps Script URL (HTTP ${res.status})`);
     }
     const json: any = await res.json();
-    const rawArray: any[] =
-      json?.keloladata ||
-      json?.KELOLADATA ||
-      json?.shopee_orders ||
-      json?.data?.shopee_orders ||
-      (Array.isArray(json?.data) ? json.data : []);
-    if (!Array.isArray(rawArray) || rawArray.length === 0) {
-      throw new Error('Apps Script tidak mengembalikan baris data Sosmed.');
+    const collectedTabs: ParsedSheetTabResult[] = [];
+    const tabMap: Array<{ name: string; raw: any }> = [
+      { name: 'REPORT ALL SOSMED', raw: json?.report_all_sosmed || json?.['REPORT ALL SOSMED'] },
+      { name: 'JASA SPAM WHATSAPP', raw: json?.jasa_spam_whatsapp || json?.['JASA SPAM WHATSAPP'] },
+      { name: 'KELOLADATA', raw: json?.keloladata || json?.KELOLADATA },
+      { name: 'shopee_orders', raw: json?.shopee_orders || json?.data?.shopee_orders },
+    ];
+    for (const candidate of tabMap) {
+      if (Array.isArray(candidate.raw) && candidate.raw.length > 0) {
+        if (tabPreference !== 'auto' && tabPreference !== 'BOT_BOTH' && candidate.name !== tabPreference) continue;
+        if (tabPreference === 'BOT_BOTH' && candidate.name !== 'REPORT ALL SOSMED' && candidate.name !== 'JASA SPAM WHATSAPP') continue;
+        const headerSet = new Set<string>();
+        candidate.raw.forEach((item: any) => Object.keys(item || {}).forEach((k) => headerSet.add(k)));
+        const headers = Array.from(headerSet);
+        collectedTabs.push({
+          tabName: candidate.name,
+          headers,
+          rows: candidate.raw.map((item: any, idx: number) => ({
+            rowNumber: idx + 2,
+            cells: headers.map((h) => (item?.[h] === null || item?.[h] === undefined ? '' : String(item[h]))),
+          })),
+        });
+      }
     }
-    const headerSet = new Set<string>();
-    rawArray.forEach((item) => Object.keys(item || {}).forEach((k) => headerSet.add(k)));
-    const headers = Array.from(headerSet);
-    return [{
-      tabName: json?.keloladata || json?.KELOLADATA ? 'KELOLADATA' : 'shopee_orders',
-      headers,
-      rows: rawArray.map((item, idx) => ({
-        rowNumber: idx + 2,
-        cells: headers.map((h) => (item?.[h] === null || item?.[h] === undefined ? '' : String(item[h]))),
-      })),
-    }];
+    if (collectedTabs.length === 0 && Array.isArray(json?.data) && json.data.length > 0) {
+      const headerSet = new Set<string>();
+      json.data.forEach((item: any) => Object.keys(item || {}).forEach((k) => headerSet.add(k)));
+      const headers = Array.from(headerSet);
+      collectedTabs.push({
+        tabName: tabPreference === 'BOT_BOTH' ? 'REPORT ALL SOSMED' : 'shopee_orders',
+        headers,
+        rows: json.data.map((item: any, idx: number) => ({
+          rowNumber: idx + 2,
+          cells: headers.map((h) => (item?.[h] === null || item?.[h] === undefined ? '' : String(item[h]))),
+        })),
+      });
+    }
+    if (collectedTabs.length === 0) {
+      throw new Error('Apps Script tidak mengembalikan baris data Sosmed / Spam WA.');
+    }
+    return collectedTabs;
   }
 
   const sheetId = extractGoogleSheetId(sheetUrl);
@@ -1114,7 +1186,6 @@ export async function fetchGoogleSheetTabs(
     const extractCell = (cell: any): string => {
       if (!cell) return '';
       if (cell.v === null || cell.v === undefined) return cell.f ? String(cell.f).trim() : '';
-      // Prefer formatted value for Date(...) or numeric date only if v is Date string; wait: GViz returns Date(Y,M,D) in v and "29/11/2026" in f
       if (typeof cell.v === 'string' && cell.v.startsWith('Date(')) return cell.v;
       if (typeof cell.v === 'object' && cell.f) return String(cell.f).trim();
       return String(cell.v).trim();
@@ -1122,7 +1193,7 @@ export async function fetchGoogleSheetTabs(
 
     let headers = colLabels;
     let startIdx = 0;
-    let headerRowOffset = 1; // Row 1 = col labels when hasColLabels
+    let headerRowOffset = 1;
 
     if (!hasColLabels && gvizRows.length > 0) {
       headers = (gvizRows[0].c || []).map((cell: any, idx: number) => extractCell(cell) || `col_${idx}`);
@@ -1152,29 +1223,49 @@ export async function fetchGoogleSheetTabs(
   };
 
   const tabsToTry: string[] =
-    tabPreference === 'KELOLADATA'
-      ? ['KELOLADATA']
-      : tabPreference === 'shopee_orders'
-        ? ['shopee_orders']
-        : ['KELOLADATA', 'shopee_orders'];
+    tabPreference === 'BOT_BOTH'
+      ? ['REPORT ALL SOSMED', 'JASA SPAM WHATSAPP']
+      : tabPreference === 'REPORT ALL SOSMED'
+        ? ['REPORT ALL SOSMED']
+        : tabPreference === 'JASA SPAM WHATSAPP'
+          ? ['JASA SPAM WHATSAPP']
+          : tabPreference === 'KELOLADATA'
+            ? ['KELOLADATA']
+            : tabPreference === 'shopee_orders'
+              ? ['shopee_orders']
+              : ['KELOLADATA', 'shopee_orders', 'REPORT ALL SOSMED', 'JASA SPAM WHATSAPP'];
 
   const collected: ParsedSheetTabResult[] = [];
+  const seenSignatures = new Set<string>();
   for (const t of tabsToTry) {
     const result = await fetchOneTab(t);
     if (result && result.rows.length > 0) {
+      const headerSig = result.headers.map((h) => h.trim().toLowerCase()).join('|');
+      const firstRowSig = (result.rows[0]?.cells || []).join('|');
+      const sig = `${headerSig}::${firstRowSig}::${result.rows.length}`;
+      // GViz silently returns the first sheet when a requested named tab does not exist.
+      // Reject obvious maps_orders tab mismatch and skip duplicate fallback sheets.
+      const isMapsTabHeader = headerSig.includes('maps_link') || headerSig.includes('reviewer_accounts');
+      if (isMapsTabHeader && (t === 'REPORT ALL SOSMED' || t === 'JASA SPAM WHATSAPP' || t === 'shopee_orders')) {
+        continue;
+      }
+      if (seenSignatures.has(sig)) {
+        continue;
+      }
+      seenSignatures.add(sig);
       collected.push(result);
     }
   }
 
   // Fallback to default gid sheet when auto mode found neither named tab
-  if (collected.length === 0 && tabPreference === 'auto') {
+  if (collected.length === 0 && (tabPreference === 'auto' || tabPreference === 'BOT_BOTH')) {
     const def = await fetchOneTab('');
     if (def && def.rows.length > 0) collected.push(def);
   }
 
   if (collected.length === 0) {
     throw new Error(
-      'Tidak dapat membaca tab KELOLADATA atau shopee_orders. Pastikan Spreadsheet disetel ke "Siapa saja yang memiliki link (Pelihat/Viewer)".'
+      'Tidak dapat membaca tab sheet target (REPORT ALL SOSMED / JASA SPAM WHATSAPP / KELOLADATA / shopee_orders). Pastikan Spreadsheet disetel ke "Siapa saja yang memiliki link (Pelihat/Viewer)".'
     );
   }
 
@@ -1909,5 +2000,549 @@ export async function executeConfirmImport(
     error: overallSuccess
       ? undefined
       : `${failedCount} entri gagal disimpan ke gm_pay_order_status / shopee_orders (lihat rincian per baris).`,
+  };
+}
+
+export const DEFAULT_WORKER_BOT_CUTOFF_WIB = '2026-12-01';
+
+export interface WorkerSyncParams {
+  sourceType?: ImportSourceType;
+  sheetUrl?: string;
+  tabName?: SpreadsheetTabPreference;
+  csvText?: string;
+  sosmedCsvText?: string;
+  spamWaCsvText?: string;
+  minWibDate?: string;
+  dryRun?: boolean;
+  prebuiltTabs?: ParsedSheetTabResult[];
+}
+
+export interface WorkerSyncMatchedItem {
+  sheetTab: string;
+  rowNumber: number;
+  sheetOrderNo: string;
+  wibDate: string | null;
+  storeName: string;
+  buyerName: string;
+  targetLink: string;
+  quantity: number;
+  sheetWorker: string;
+  matchedOrderId: string;
+  previousWorker: string;
+  nextWorker: string;
+  workOrderUpdated: string | null;
+  status: 'UPDATED' | 'ALREADY_SYNCED' | 'WAITING_TAKE' | 'AMBIGUOUS' | 'FAILED_UPDATE';
+  matchReason: string;
+  error?: string;
+}
+
+export interface WorkerSyncUnmatchedItem {
+  sheetTab: string;
+  rowNumber: number;
+  sheetOrderNo: string;
+  wibDate: string | null;
+  storeName: string;
+  buyerName: string;
+  targetLink: string;
+  quantity: number;
+  sheetWorker: string;
+  reason: string;
+}
+
+export interface WorkerSyncResult {
+  success: boolean;
+  dryRun: boolean;
+  minWibDate: string;
+  tabsRead: string[];
+  totalSheetRows: number;
+  filteredOutOldRows: number;
+  matchedCount: number;
+  updatedWorkersCount: number;
+  updatedWorkOrdersCount: number;
+  waitingTakeCount: number;
+  alreadySyncedCount: number;
+  ambiguousCount: number;
+  unmatchedCount: number;
+  failedCount: number;
+  matchedItems: WorkerSyncMatchedItem[];
+  unmatchedItems: WorkerSyncUnmatchedItem[];
+  error?: string;
+}
+
+function scoreBotSheetMatch(params: {
+  sheetOrderNo: string;
+  sheetWibDate: string | null;
+  sheetLinkInfo: NormalizedLinkInfo;
+  sheetQty: number;
+  normSheetStore: string;
+  normSheetBuyer: string;
+  sheetOrderType: 'REPORT_ALL_SOSMED' | 'SPAM_WA';
+  ex: {
+    order: ExistingOrderRecord;
+    wibDate: string | null;
+    linkInfo: NormalizedLinkInfo;
+    normStore: string;
+    normBuyer: string;
+    normWorkOrder: string;
+  };
+}): { score: number; reason: string } {
+  const {
+    sheetOrderNo,
+    sheetWibDate,
+    sheetLinkInfo,
+    sheetQty,
+    normSheetStore,
+    normSheetBuyer,
+    sheetOrderType,
+    ex,
+  } = params;
+
+  const normNoOrder = sheetOrderNo.trim().toUpperCase();
+  const sameWorkOrder = Boolean(normNoOrder && ex.normWorkOrder && normNoOrder === ex.normWorkOrder);
+  const linkCmp = compareLinks(sheetLinkInfo, ex.linkInfo);
+  const dayDiff = diffCalendarDays(sheetWibDate, ex.wibDate);
+  const absDiff = dayDiff === null ? 999 : Math.abs(dayDiff);
+  const sameQty = sheetQty > 0 && Number(ex.order.quantity) === sheetQty;
+  const sameStore = Boolean(normSheetStore && ex.normStore && normSheetStore === ex.normStore);
+  const sameBuyer = Boolean(normSheetBuyer && ex.normBuyer && normSheetBuyer === ex.normBuyer);
+  const sameOrderType = (ex.order.order_type || 'REPORT_ALL_SOSMED') === sheetOrderType;
+
+  // Hard date window unless work_order already matches identically
+  if (!sameWorkOrder && absDiff > 1) {
+    return { score: 0, reason: '' };
+  }
+
+  let score = 0;
+  const reasons: string[] = [];
+
+  if (sameWorkOrder) {
+    score += 120;
+    reasons.push(`No Order ${normNoOrder} cocok`);
+  }
+
+  if (linkCmp === 'EXACT') {
+    score += 50;
+    reasons.push(sheetLinkInfo.hostGroup === 'phone' ? 'Nomor target WA cocok' : 'Link target cocok');
+  } else if (linkCmp === 'SIMILAR') {
+    score += 25;
+    reasons.push('Handle/link mirip');
+  }
+
+  if (absDiff === 0) {
+    score += 30;
+    reasons.push('Tanggal WIB sama');
+  } else if (absDiff === 1) {
+    score += 12;
+    reasons.push(`Tanggal H±1 WIB (${ex.wibDate})`);
+  }
+
+  if (sameQty) {
+    score += 20;
+    reasons.push('Jumlah sama');
+  }
+  if (sameStore) {
+    score += 12;
+    reasons.push('Store sama');
+  }
+  if (sameBuyer) {
+    score += 15;
+    reasons.push('Pembeli sama');
+  }
+  if (sameOrderType) {
+    score += 5;
+  }
+
+  // Fallback when sheet No Target contains #ERROR! or note text instead of phone/URL
+  if (linkCmp === 'NONE' && !sheetLinkInfo.canonicalUrl && absDiff === 0 && sameStore && sameBuyer && sameQty) {
+    score += 25;
+    reasons.push('Toko + Klien + Jumlah + Tanggal WIB cocok (target #ERROR!/kosong di sheet)');
+  }
+
+  // Must cross reliable threshold: either work_order, or exact target + date + qty (100), or fallback exact store+buyer+qty+date (87)
+  if (!sameWorkOrder && linkCmp === 'EXACT' && absDiff === 0 && !sameQty && !(sameStore && sameBuyer)) {
+    return { score: 0, reason: '' };
+  }
+
+  if (score < 85) {
+    return { score: 0, reason: '' };
+  }
+
+  return { score, reason: reasons.join('; ') };
+}
+
+export function matchWebhookShopeeOrder(
+  orders: ExistingOrderRecord[],
+  payload: {
+    row_id?: string;
+    no_order?: string;
+    work_order?: string;
+    target_link?: string;
+    no_target?: string;
+    store_name?: string;
+    buyer_name?: string;
+    quantity?: number | string;
+    tanggal?: string;
+    order_type?: string;
+  }
+): ExistingOrderRecord | null {
+  const cleanRowId = String(payload.row_id || '').trim();
+  if (cleanRowId) {
+    const byId = orders.find((o) => o.id === cleanRowId);
+    if (byId) return byId;
+  }
+
+  const sheetOrderNo = String(payload.no_order || payload.work_order || '').trim();
+  const normNoOrder = sheetOrderNo.toUpperCase();
+  if (normNoOrder) {
+    const byWo = orders.filter((o) => (o.work_order || '').trim().toUpperCase() === normNoOrder);
+    if (byWo.length === 1) return byWo[0];
+  }
+
+  const rawTarget = String(payload.target_link || payload.no_target || '').trim();
+  const sheetLinkInfo = normalizeTargetLink(rawTarget);
+  const parsedDate = parseFlexibleWibDate(payload.tanggal || '');
+  const sheetQty = parseInt(String(payload.quantity || '').replace(/[^\d]/g, ''), 10) || 0;
+  const normSheetStore = normalizeName(payload.store_name);
+  const normSheetBuyer = normalizeName(payload.buyer_name);
+  const sheetOrderType: 'REPORT_ALL_SOSMED' | 'SPAM_WA' =
+    String(payload.order_type || '').toUpperCase() === 'SPAM_WA' || Boolean(payload.no_target)
+      ? 'SPAM_WA'
+      : 'REPORT_ALL_SOSMED';
+
+  if (!sheetLinkInfo.canonicalUrl && (!normSheetStore || !normSheetBuyer)) {
+    return null;
+  }
+
+  let bestOrder: ExistingOrderRecord | null = null;
+  let bestScore = 0;
+  let tied = false;
+
+  for (const order of orders) {
+    const res = scoreBotSheetMatch({
+      sheetOrderNo,
+      sheetWibDate: parsedDate.wibDate || toWibDateString(new Date()),
+      sheetLinkInfo,
+      sheetQty,
+      normSheetStore,
+      normSheetBuyer,
+      sheetOrderType,
+      ex: {
+        order,
+        wibDate: toWibDateString(order.created_at),
+        linkInfo: normalizeTargetLink(order.target_link || ''),
+        normStore: normalizeName(order.store_name),
+        normBuyer: normalizeName(order.buyer_name),
+        normWorkOrder: (order.work_order || '').trim().toUpperCase(),
+      },
+    });
+    if (res.score > bestScore) {
+      bestScore = res.score;
+      bestOrder = order;
+      tied = false;
+    } else if (res.score > 0 && res.score === bestScore) {
+      tied = true;
+    }
+  }
+
+  return tied ? null : bestOrder;
+}
+
+export async function syncWorkersFromBotSheets(
+  adapter: ImportStorageAdapter,
+  params: WorkerSyncParams
+): Promise<WorkerSyncResult> {
+  const sourceType: ImportSourceType = params.sourceType || (params.sheetUrl ? 'sheet_url' : 'csv');
+  const minWibDate = params.minWibDate === undefined ? DEFAULT_WORKER_BOT_CUTOFF_WIB : params.minWibDate.trim();
+  const dryRun = Boolean(params.dryRun);
+
+  let tabs: ParsedSheetTabResult[] = params.prebuiltTabs || [];
+  if (tabs.length === 0) {
+    if (sourceType === 'sheet_url') {
+      const sheetUrl = (params.sheetUrl || '').trim();
+      if (!sheetUrl) {
+        throw new Error('URL Google Spreadsheet wajib diisi untuk sinkronisasi worker.');
+      }
+      tabs = await fetchGoogleSheetTabs(sheetUrl, params.tabName || 'BOT_BOTH');
+    } else {
+      const collected: ParsedSheetTabResult[] = [];
+      if (params.sosmedCsvText && params.sosmedCsvText.trim()) {
+        const parsed = parseDelimitedText(params.sosmedCsvText.trim());
+        collected.push({ tabName: 'REPORT ALL SOSMED', headers: parsed.headers, rows: parsed.rows });
+      }
+      if (params.spamWaCsvText && params.spamWaCsvText.trim()) {
+        const parsed = parseDelimitedText(params.spamWaCsvText.trim());
+        collected.push({ tabName: 'JASA SPAM WHATSAPP', headers: parsed.headers, rows: parsed.rows });
+      }
+      if (collected.length === 0 && params.csvText && params.csvText.trim()) {
+        const parsed = parseDelimitedText(params.csvText.trim());
+        const headerStr = parsed.headers.join(' ').toLowerCase();
+        const inferredTab =
+          params.tabName === 'REPORT ALL SOSMED' || params.tabName === 'JASA SPAM WHATSAPP'
+            ? params.tabName
+            : headerStr.includes('no target') || headerStr.includes('link bukti')
+              ? 'JASA SPAM WHATSAPP'
+              : 'REPORT ALL SOSMED';
+        collected.push({ tabName: inferredTab, headers: parsed.headers, rows: parsed.rows });
+      }
+      if (collected.length === 0) {
+        throw new Error('Masukkan data CSV/Paste dari tab REPORT ALL SOSMED atau JASA SPAM WHATSAPP.');
+      }
+      tabs = collected;
+    }
+  }
+
+  const existingOrders = await adapter.fetchExistingOrders();
+  const indexedOrders = existingOrders.map((order) => ({
+    order,
+    wibDate: toWibDateString(order.created_at),
+    linkInfo: normalizeTargetLink(order.target_link || ''),
+    normStore: normalizeName(order.store_name),
+    normBuyer: normalizeName(order.buyer_name),
+    normWorkOrder: (order.work_order || '').trim().toUpperCase(),
+  }));
+
+  const usedOrderIds = new Set<string>();
+  const matchedItems: WorkerSyncMatchedItem[] = [];
+  const unmatchedItems: WorkerSyncUnmatchedItem[] = [];
+  const tabsRead: string[] = [];
+
+  let totalSheetRows = 0;
+  let filteredOutOldRows = 0;
+  let matchedCount = 0;
+  let updatedWorkersCount = 0;
+  let updatedWorkOrdersCount = 0;
+  let waitingTakeCount = 0;
+  let alreadySyncedCount = 0;
+  let ambiguousCount = 0;
+  let failedCount = 0;
+
+  for (const tab of tabs) {
+    tabsRead.push(tab.tabName);
+    const cols = detectColumns(tab.headers);
+    const isSpamTab = tab.tabName.toUpperCase().includes('SPAM') || tab.tabName.toUpperCase().includes('WHATSAPP');
+
+    for (const rawRow of tab.rows) {
+      const cells = rawRow.cells;
+      const getCell = (idx: number) => (idx >= 0 && idx < cells.length ? (cells[idx] || '').trim() : '');
+
+      const storeName = getCell(cols.storeIdx);
+      const buyerName = getCell(cols.buyerIdx);
+      const targetLink = getCell(cols.linkIdx);
+      const sheetOrderNo = getCell(cols.noOrderIdx);
+      const workerId = getCell(cols.workerIdx);
+      const serviceType = getCell(cols.serviceIdx);
+
+      if (!storeName && !buyerName && !targetLink && !sheetOrderNo) {
+        continue;
+      }
+
+      totalSheetRows++;
+
+      const rawDateVal = getCell(cols.dateIdx);
+      const parsedDate = parseFlexibleWibDate(rawDateVal);
+      const wibDate = parsedDate.wibDate;
+
+      if (minWibDate && wibDate && wibDate < minWibDate) {
+        filteredOutOldRows++;
+        continue;
+      }
+
+      const qtyRaw = getCell(cols.qtyIdx);
+      const quantity = parseInt(qtyRaw.replace(/[^\d]/g, ''), 10) || 0;
+      const linkInfo = normalizeTargetLink(targetLink);
+      const normSheetStore = normalizeName(storeName);
+      const normSheetBuyer = normalizeName(buyerName);
+      const sheetOrderType: 'REPORT_ALL_SOSMED' | 'SPAM_WA' =
+        isSpamTab && !isSosmedRow({ orderTypeRaw: '', serviceType, targetLink, sourceTab: tab.tabName })
+          ? 'SPAM_WA'
+          : (serviceType.toUpperCase().includes('SPAM') || isSpamTab ? 'SPAM_WA' : 'REPORT_ALL_SOSMED');
+
+      const candidates: Array<{ ex: typeof indexedOrders[number]; score: number; reason: string }> = [];
+      for (const ex of indexedOrders) {
+        if (usedOrderIds.has(ex.order.id)) continue;
+        if (minWibDate && ex.wibDate && ex.wibDate < minWibDate && !(sheetOrderNo && ex.normWorkOrder === sheetOrderNo.toUpperCase())) {
+          continue;
+        }
+        const scored = scoreBotSheetMatch({
+          sheetOrderNo,
+          sheetWibDate: wibDate,
+          sheetLinkInfo: linkInfo,
+          sheetQty: quantity,
+          normSheetStore,
+          normSheetBuyer,
+          sheetOrderType,
+          ex,
+        });
+        if (scored.score > 0) {
+          candidates.push({ ex, score: scored.score, reason: scored.reason });
+        }
+      }
+
+      candidates.sort((a, b) => b.score - a.score);
+
+      if (candidates.length === 0) {
+        unmatchedItems.push({
+          sheetTab: tab.tabName,
+          rowNumber: rawRow.rowNumber,
+          sheetOrderNo,
+          wibDate,
+          storeName,
+          buyerName,
+          targetLink,
+          quantity,
+          sheetWorker: workerId,
+          reason: 'Order yang cocok belum ditemukan di shopee_orders (cek tanggal WIB, store/pembeli, atau target).',
+        });
+        continue;
+      }
+
+      if (candidates.length > 1 && candidates[0].score === candidates[1].score) {
+        ambiguousCount++;
+        matchedItems.push({
+          sheetTab: tab.tabName,
+          rowNumber: rawRow.rowNumber,
+          sheetOrderNo,
+          wibDate,
+          storeName,
+          buyerName,
+          targetLink,
+          quantity,
+          sheetWorker: workerId,
+          matchedOrderId: candidates[0].ex.order.id,
+          previousWorker: (candidates[0].ex.order.worker_id || '').trim(),
+          nextWorker: workerId,
+          workOrderUpdated: null,
+          status: 'AMBIGUOUS',
+          matchReason: `Ada ${candidates.filter((c) => c.score === candidates[0].score).length} kandidat order identik (${candidates[0].reason})`,
+        });
+        continue;
+      }
+
+      const winner = candidates[0];
+      usedOrderIds.add(winner.ex.order.id);
+      matchedCount++;
+
+      const prevWorker = (winner.ex.order.worker_id || '').trim();
+      const prevWo = (winner.ex.order.work_order || '').trim();
+      const patch: { worker_id?: string; work_order?: string } = {};
+
+      if (workerId && workerId !== prevWorker) {
+        patch.worker_id = workerId;
+      }
+      if (sheetOrderNo && !prevWo) {
+        patch.work_order = sheetOrderNo;
+      }
+
+      if (Object.keys(patch).length === 0) {
+        if (!workerId && !prevWorker) {
+          waitingTakeCount++;
+          matchedItems.push({
+            sheetTab: tab.tabName,
+            rowNumber: rawRow.rowNumber,
+            sheetOrderNo,
+            wibDate,
+            storeName,
+            buyerName,
+            targetLink,
+            quantity,
+            sheetWorker: '',
+            matchedOrderId: winner.ex.order.id,
+            previousWorker: '',
+            nextWorker: '',
+            workOrderUpdated: null,
+            status: 'WAITING_TAKE',
+            matchReason: `${winner.reason} — menunggu worker take di WhatsApp/Sheet`,
+          });
+        } else {
+          alreadySyncedCount++;
+          matchedItems.push({
+            sheetTab: tab.tabName,
+            rowNumber: rawRow.rowNumber,
+            sheetOrderNo,
+            wibDate,
+            storeName,
+            buyerName,
+            targetLink,
+            quantity,
+            sheetWorker: workerId,
+            matchedOrderId: winner.ex.order.id,
+            previousWorker: prevWorker,
+            nextWorker: prevWorker,
+            workOrderUpdated: null,
+            status: 'ALREADY_SYNCED',
+            matchReason: winner.reason,
+          });
+        }
+        continue;
+      }
+
+      if (!dryRun && adapter.updateShopeeOrderWorker) {
+        const updateRes = await adapter.updateShopeeOrderWorker(winner.ex.order.id, patch);
+        if (updateRes.error) {
+          failedCount++;
+          matchedItems.push({
+            sheetTab: tab.tabName,
+            rowNumber: rawRow.rowNumber,
+            sheetOrderNo,
+            wibDate,
+            storeName,
+            buyerName,
+            targetLink,
+            quantity,
+            sheetWorker: workerId,
+            matchedOrderId: winner.ex.order.id,
+            previousWorker: prevWorker,
+            nextWorker: patch.worker_id ?? prevWorker,
+            workOrderUpdated: patch.work_order ?? null,
+            status: 'FAILED_UPDATE',
+            matchReason: winner.reason,
+            error: updateRes.error,
+          });
+          continue;
+        }
+      }
+
+      if (patch.worker_id !== undefined) updatedWorkersCount++;
+      else if (!workerId && !prevWorker) waitingTakeCount++;
+      if (patch.work_order !== undefined) updatedWorkOrdersCount++;
+
+      matchedItems.push({
+        sheetTab: tab.tabName,
+        rowNumber: rawRow.rowNumber,
+        sheetOrderNo,
+        wibDate,
+        storeName,
+        buyerName,
+        targetLink,
+        quantity,
+        sheetWorker: workerId,
+        matchedOrderId: winner.ex.order.id,
+        previousWorker: prevWorker,
+        nextWorker: patch.worker_id ?? prevWorker,
+        workOrderUpdated: patch.work_order ?? null,
+        status: !workerId && !prevWorker ? 'WAITING_TAKE' : 'UPDATED',
+        matchReason: winner.reason,
+      });
+    }
+  }
+
+  return {
+    success: failedCount === 0,
+    dryRun,
+    minWibDate,
+    tabsRead,
+    totalSheetRows,
+    filteredOutOldRows,
+    matchedCount,
+    updatedWorkersCount,
+    updatedWorkOrdersCount,
+    waitingTakeCount,
+    alreadySyncedCount,
+    ambiguousCount,
+    unmatchedCount: unmatchedItems.length,
+    failedCount,
+    matchedItems,
+    unmatchedItems,
+    error: failedCount > 0 ? `${failedCount} order gagal diperbarui ke Supabase.` : undefined,
   };
 }

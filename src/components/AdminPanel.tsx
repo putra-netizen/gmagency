@@ -25,6 +25,7 @@ import { MonthlyDateRangePicker, TimeFilterConfig, isWithinCustomTimeframe } fro
 import { ModernFilterSelect } from './ModernFilterSelect';
 import { FinanceView } from './FinanceView';
 import { CsvImportModal } from './CsvImportModal';
+import { WorkerSheetSyncModal } from './WorkerSheetSyncModal';
 import { parseAccountsList } from '../utils/csvExport';
 import { pauseAutoSyncFor } from '../utils/autoSyncManager';
 import { sanitizeUrl } from '../utils/security';
@@ -287,6 +288,7 @@ export default function AdminPanel({ currentLang, onInstallApp, onSwitchToAdminS
   const [screenshotModalItem, setScreenshotModalItem] = useState<MapsReview | null>(null);
   const [deleteConfirm, setDeleteConfirm] = useState<{ id: string; type: 'shopee_order' | 'order' | 'product' | 'report_map' } | null>(null);
   const [isCsvImportModalOpen, setIsCsvImportModalOpen] = useState(false);
+  const [isWorkerSyncModalOpen, setIsWorkerSyncModalOpen] = useState(false);
   
   // Tab states: 'orders' | 'shopee_orders' | 'maps_reviews' | 'maps_reports' | 'keuangan' | 'settings'
   const [activeTab, setActiveTab] = useState<'orders' | 'shopee_orders' | 'maps_reviews' | 'maps_reports' | 'keuangan' | 'settings'>('shopee_orders');
@@ -1252,15 +1254,6 @@ export default function AdminPanel({ currentLang, onInstallApp, onSwitchToAdminS
   };
 
   // Shopee Orders management handlers
-  const handleUpdateShopeeWorker = async (id: string, workerId: string) => {
-    try {
-      await dbUpdateShopeeOrder(id, { worker_id: workerId });
-      setShopeeOrders(prev => prev.map(o => o.id === id ? { ...o, worker_id: workerId } : o));
-    } catch (err) {
-      console.error(err);
-      toast.error('Gagal memperbarui worker Shopee');
-    }
-  };
 
   const handleUpdateShopeeWorkOrder = async (id: string, workOrder: string) => {
     try {
@@ -2992,7 +2985,16 @@ export default function AdminPanel({ currentLang, onInstallApp, onSwitchToAdminS
                       Daftar Report Sosmed &amp; Spam WA (Manual Portal)
                     </h3>
                   </div>
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setIsWorkerSyncModalOpen(true)}
+                      className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-bold shadow-xs transition-all cursor-pointer"
+                      title="Sinkronkan kolom Worker & No Order dari sheet REPORT ALL SOSMED & JASA SPAM WHATSAPP (Bot WA)"
+                    >
+                      <Users className="w-3.5 h-3.5" />
+                      <span>Sync Worker Sheet</span>
+                    </button>
                     <button
                       type="button"
                       onClick={() => setIsCsvImportModalOpen(true)}
@@ -3008,15 +3010,16 @@ export default function AdminPanel({ currentLang, onInstallApp, onSwitchToAdminS
                   </div>
                 </div>
                 <div className="overflow-x-auto">
-                  <table className="w-full text-left border-collapse table-fixed min-w-[1000px]">
+                  <table className="w-full text-left border-collapse table-fixed min-w-[1060px]">
                     <colgroup>
-                      <col className="w-[12%]" />
-                      <col className="w-[15%]" />
-                      <col className="w-[15%]" />
-                      <col className="w-[8%]" />
-                      <col className="w-[20%]" />
-                      <col className="w-[15%]" />
-                      <col className="w-[15%]" />
+                      <col className="w-[11%]" />
+                      <col className="w-[13%]" />
+                      <col className="w-[13%]" />
+                      <col className="w-[7%]" />
+                      <col className="w-[19%]" />
+                      <col className="w-[13%]" />
+                      <col className="w-[11%]" />
+                      <col className="w-[13%]" />
                     </colgroup>
                     <thead>
                       <tr className="bg-slate-50/20 border-b border-slate-100 text-slate-400 text-[10px] font-black uppercase tracking-wider">
@@ -3026,13 +3029,14 @@ export default function AdminPanel({ currentLang, onInstallApp, onSwitchToAdminS
                         <th className="px-4 py-3">Slot/Pcs</th>
                         <th className="px-4 py-3">Target & Format</th>
                         <th className="px-4 py-3">Work Order</th>
-                        <th className="px-4 py-3 text-center">Worker / Aksi</th>
+                        <th className="px-4 py-3 text-center">Worker</th>
+                        <th className="px-4 py-3 text-center">Aksi</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100 text-xs text-slate-700">
                       {filteredShopeeOrders.length === 0 ? (
                         <tr>
-                          <td colSpan={7} className="px-6 py-12 text-center text-slate-500 font-sans">
+                          <td colSpan={8} className="px-6 py-12 text-center text-slate-500 font-sans">
                             <div className="flex flex-col items-center justify-center gap-2">
                               <Search className="h-8 w-8 text-slate-300 mb-1" />
                               <p className="font-semibold text-sm">Tidak ada pesanan Shopee ditemukan.</p>
@@ -3143,22 +3147,30 @@ export default function AdminPanel({ currentLang, onInstallApp, onSwitchToAdminS
                               />
                             </td>
 
-                            {/* Worker assigned & actions */}
-                            <td className="px-4 py-3">
+                            {/* Worker (Read-only from WA/Sosmed Bot Sheet) */}
+                            <td className="px-3 py-3 text-center">
+                              {order.worker_id ? (
+                                <div className="inline-flex flex-col items-center gap-0.5">
+                                  <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-50 text-emerald-800 border border-emerald-200 text-[10px] font-black capitalize">
+                                    <CheckCircle2 className="h-3 w-3 text-emerald-600 shrink-0" />
+                                    <span className="truncate max-w-[90px]" title={order.worker_id}>{order.worker_id}</span>
+                                  </span>
+                                  <span className="text-[9px] text-slate-400 font-medium">Take WA / Sheet</span>
+                                </div>
+                              ) : (
+                                <div className="inline-flex flex-col items-center gap-0.5">
+                                  <span className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-amber-50 text-amber-700 border border-amber-200 text-[10px] font-bold">
+                                    <Clock className="h-3 w-3 text-amber-500 shrink-0" />
+                                    <span>Menunggu Take</span>
+                                  </span>
+                                  <span className="text-[9px] text-slate-400 font-medium">Auto dari Sheet</span>
+                                </div>
+                              )}
+                            </td>
+
+                            {/* Actions */}
+                            <td className="px-3 py-3">
                               <div className="flex flex-col gap-1.5 items-stretch">
-                                <select
-                                  value={order.worker_id || ''}
-                                  onChange={(e) => handleUpdateShopeeWorker(order.id, e.target.value)}
-                                  className="w-full rounded-lg border border-slate-200 bg-white px-2 py-1 text-[10px] font-bold text-slate-700 outline-none focus:border-blue-500 cursor-pointer"
-                                >
-                                  <option value="">-- Assign Worker --</option>
-                                  {['rehan', 'deky', 'panca', 'anggun', 'riyanto', 'bintang'].map((worker) => (
-                                    <option key={worker} value={worker} className="capitalize">
-                                      {worker}
-                                    </option>
-                                  ))}
-                                </select>
-                                
                                 <select
                                   value={order.status || 'PENDING'}
                                   onChange={(e) => handleUpdateShopeeStatus(order.id, e.target.value as any)}
@@ -3207,24 +3219,27 @@ export default function AdminPanel({ currentLang, onInstallApp, onSwitchToAdminS
                                     </>
                                   )}
                                 </button>
-                                
-                                <button
-                                  type="button"
-                                  onClick={() => handleDeleteShopeeOrder(order.id)}
-                                  className="inline-flex items-center justify-center gap-1 text-[10px] font-bold text-red-600 hover:bg-red-50 py-1.5 rounded-lg transition-colors cursor-pointer border border-dashed border-red-200 font-sans"
-                                >
-                                  <Trash2 className="h-3 w-3" />
-                                  <span>Hapus</span>
-                                </button>
 
-                                <button
-                                  type="button"
-                                  onClick={() => handleOpenEditShopee(order)}
-                                  className="inline-flex items-center justify-center text-blue-600 hover:text-blue-800 hover:bg-blue-50 p-1.5 rounded-lg transition-colors cursor-pointer border border-dashed border-blue-200 font-sans mt-1"
-                                  title="Edit Order"
-                                >
-                                  <Edit className="h-3.5 w-3.5" />
-                                </button>
+                                <div className="grid grid-cols-2 gap-1.5">
+                                  <button
+                                    type="button"
+                                    onClick={() => handleOpenEditShopee(order)}
+                                    className="inline-flex items-center justify-center gap-1 text-[10px] font-bold text-blue-600 hover:text-blue-800 hover:bg-blue-50 py-1 rounded-lg transition-colors cursor-pointer border border-dashed border-blue-200 font-sans"
+                                    title="Edit Order"
+                                  >
+                                    <Edit className="h-3 w-3" />
+                                    <span>Edit</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleDeleteShopeeOrder(order.id)}
+                                    className="inline-flex items-center justify-center gap-1 text-[10px] font-bold text-red-600 hover:bg-red-50 py-1 rounded-lg transition-colors cursor-pointer border border-dashed border-red-200 font-sans"
+                                    title="Hapus Order"
+                                  >
+                                    <Trash2 className="h-3 w-3" />
+                                    <span>Hapus</span>
+                                  </button>
+                                </div>
                               </div>
                             </td>
                           </tr>
@@ -5799,6 +5814,15 @@ export default function AdminPanel({ currentLang, onInstallApp, onSwitchToAdminS
           loadDashboardData(true);
         }}
         existingOrders={shopeeOrders}
+      />
+
+      {/* Worker Sheet Sync Modal (REPORT ALL SOSMED & JASA SPAM WHATSAPP) */}
+      <WorkerSheetSyncModal
+        isOpen={isWorkerSyncModalOpen}
+        onClose={() => setIsWorkerSyncModalOpen(false)}
+        onSuccess={() => {
+          loadDashboardData(true);
+        }}
       />
     </div>
   );

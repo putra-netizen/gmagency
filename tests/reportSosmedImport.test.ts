@@ -3,6 +3,9 @@ import assert from 'node:assert/strict';
 import {
   generateImportPreview,
   executeConfirmImport,
+  syncWorkersFromBotSheets,
+  matchWebhookShopeeOrder,
+  detectColumns,
   ImportStorageAdapter,
   ExistingOrderRecord,
   ParsedSheetTabResult,
@@ -73,6 +76,20 @@ class MockImportStorage implements ImportStorageAdapter {
       paymentStatus: payload.paymentStatus,
       rawPaymentStatus: payload.rawPaymentStatus,
       sourceRef: payload.sourceRef,
+    };
+    return { error: null };
+  }
+
+  async updateShopeeOrderWorker(
+    id: string,
+    updates: { worker_id?: string; work_order?: string }
+  ): Promise<{ error: string | null }> {
+    const idx = this.orders.findIndex((o) => o.id === id);
+    if (idx === -1) return { error: `Order ${id} tidak ditemukan` };
+    this.orders[idx] = {
+      ...this.orders[idx],
+      ...(updates.worker_id !== undefined ? { worker_id: updates.worker_id } : {}),
+      ...(updates.work_order !== undefined ? { work_order: updates.work_order } : {}),
     };
     return { error: null };
   }
@@ -483,3 +500,174 @@ test('Payment status write failure triggers shopee_orders rollback and returns f
   assert.equal(confirmNoSecret.success, false);
   assert.equal(storage.orders.length, 0);
 });
+
+test('Worker bot sheets sync (REPORT ALL SOSMED & JASA SPAM WHATSAPP): 08 vs 628 phones, No Target vs Link Bukti, WAITING_TAKE, cutoff 2026-12-01, and webhook matching', async () => {
+  // Verify column detection grabs No Target (col 4) and ignores Link Bukti (col 10)
+  const waCols = detectColumns([
+    'Tanggal',
+    'No Order',
+    'Nama Toko',
+    'Nama Klien',
+    'No Target',
+    'SPAM',
+    'Order',
+    'Worker',
+    'Admin',
+    'LIMIT',
+    'Link Bukti',
+  ]);
+  assert.equal(waCols.linkIdx, 4);
+  assert.equal(waCols.workerIdx, 7);
+  assert.equal(waCols.noOrderIdx, 1);
+
+  // Phone normalization: 08... <-> 628... / +628... / o8... / hyphens
+  const pLocal = normalizeTargetLink('0812-2084-4430');
+  const p62 = normalizeTargetLink('6281220844430');
+  const pPlus62 = normalizeTargetLink('+62 812 2084 4430');
+  const pTypoO = normalizeTargetLink('o81220844430');
+  assert.equal(pLocal.resourceKey, 'phone:6281220844430');
+  assert.equal(p62.resourceKey, 'phone:6281220844430');
+  assert.equal(pPlus62.resourceKey, 'phone:6281220844430');
+  assert.equal(pTypoO.resourceKey, 'phone:6281220844430');
+
+  const existingOrders: ExistingOrderRecord[] = [
+    // Old Nov 30 order should be skipped by 2026-12-01 cutoff
+    {
+      id: 'ord-nov30-old',
+      order_type: 'REPORT_ALL_SOSMED',
+      store_name: 'LAMA',
+      buyer_name: 'lama',
+      service_type: 'Report Instagram',
+      quantity: 100,
+      target_link: 'https://www.instagram.com/oldpost/',
+      formatted_text: '',
+      created_at: '2026-11-30T10:00:00+07:00',
+    },
+    // Dec 1 BUZZ / aulia WA Spam order (saved as 08..., no worker yet)
+    {
+      id: '2966-buzz-aulia',
+      order_type: 'SPAM_WA',
+      store_name: 'BUZZ',
+      buyer_name: 'aulia',
+      service_type: 'chat',
+      quantity: 1,
+      target_link: '081220844430',
+      formatted_text: '',
+      created_at: '2026-12-01T13:04:00Z', // 20:04 WIB Dec 1
+    },
+    // Dec 1 EDV / henny 2 Report IG order (saved without tracking param)
+    {
+      id: '3070-edv-henny2',
+      order_type: 'REPORT_ALL_SOSMED',
+      store_name: 'EDV',
+      buyer_name: 'henny 2',
+      service_type: 'Report Instagram',
+      quantity: 200,
+      target_link: 'https://www.instagram.com/matth_target/',
+      formatted_text: '',
+      created_at: '2026-12-01T11:25:00Z', // 18:25 WIB Dec 1
+    },
+    // Dec 1 MDK / lovelyst0re_ Report IG order
+    {
+      id: '2943-mdk-lovely',
+      order_type: 'REPORT_ALL_SOSMED',
+      store_name: 'MDK',
+      buyer_name: 'lovelyst0re_',
+      service_type: 'Report Instagram',
+      quantity: 100,
+      target_link: 'https://www.instagram.com/fkaun_target/',
+      formatted_text: '',
+      created_at: '2026-12-01T08:54:00Z', // 15:54 WIB Dec 1
+    },
+    // Dec 1 WA order where Sheet has #ERROR! in No Target -> fallback by Store+Buyer+Qty+WIB date
+    {
+      id: '2999-err-fallback',
+      order_type: 'SPAM_WA',
+      store_name: 'KLS',
+      buyer_name: 'rina',
+      service_type: 'chat',
+      quantity: 2,
+      target_link: '085611223344',
+      formatted_text: '',
+      created_at: '2026-12-01T09:00:00Z',
+    },
+  ];
+
+  const storage = new MockImportStorage(existingOrders);
+
+  const sosmedCsvText = [
+    'Tanggal,No Order,Nama Toko,Nama Klien,LINK Target,SPAM,Order,Worker,Admin,LIMIT,TOTAL',
+    '30/11/2026,OLD999,LAMA,lama,https://www.instagram.com/oldpost/,Report IG,100,budi,Era,100,100',
+    '01/12/2026,EDV208,EDV,henny 2,https://www.instagram.com/matth_target/?lqvp=xyz,Report Instagram,200,reh,Arok,200,200',
+    '01/12/2026,MDK638,MDK,lovelyst0re_,https://instagram.com/fkaun_target/?dmpr=99,Report Instagram,100,reh,Cika,100,100',
+  ].join('\n');
+
+  const spamWaCsvText = [
+    'Tanggal,No Order,Nama Toko,Nama Klien,No Target,SPAM,Order,Worker,Admin,LIMIT,Link Bukti',
+    '01/12/2026,BUZZ252,BUZZ,aulia,6281220844430,chat,1,,Arok,,https://drive.google.com/bukti1',
+    '01/12/2026,KLS101,KLS,rina,#ERROR!,chat,2,deky,Arok,,',
+  ].join('\n');
+
+  // Step 1: Dry-run preview should NOT mutate storage orders
+  const preview = await syncWorkersFromBotSheets(storage, {
+    sourceType: 'csv',
+    sosmedCsvText,
+    spamWaCsvText,
+    minWibDate: '2026-12-01',
+    dryRun: true,
+  });
+
+  assert.equal(preview.success, true);
+  assert.equal(preview.filteredOutOldRows, 1); // 30/11/2026 filtered out
+  assert.equal(preview.matchedCount, 4);
+  assert.equal(preview.updatedWorkersCount, 3); // EDV208 (reh), MDK638 (reh), KLS101 (deky)
+  assert.equal(preview.waitingTakeCount, 1); // BUZZ252 has empty Worker column
+  assert.equal(preview.updatedWorkOrdersCount, 4);
+  assert.equal(storage.orders.find((o) => o.id === '3070-edv-henny2')?.worker_id, undefined);
+
+  // Step 2: Live apply writes worker_id & work_order, leaves WAITING_TAKE worker empty
+  const apply1 = await syncWorkersFromBotSheets(storage, {
+    sourceType: 'csv',
+    sosmedCsvText,
+    spamWaCsvText,
+    minWibDate: '2026-12-01',
+    dryRun: false,
+  });
+
+  assert.equal(apply1.success, true);
+  assert.equal(apply1.updatedWorkersCount, 3);
+  assert.equal(apply1.waitingTakeCount, 1);
+  assert.equal(storage.orders.find((o) => o.id === '3070-edv-henny2')?.worker_id, 'reh');
+  assert.equal(storage.orders.find((o) => o.id === '3070-edv-henny2')?.work_order, 'EDV208');
+  assert.equal(storage.orders.find((o) => o.id === '2943-mdk-lovely')?.worker_id, 'reh');
+  assert.equal(storage.orders.find((o) => o.id === '2999-err-fallback')?.worker_id, 'deky');
+
+  const buzzOrder = storage.orders.find((o) => o.id === '2966-buzz-aulia')!;
+  assert.equal(buzzOrder.worker_id, undefined);
+  assert.equal(buzzOrder.work_order, 'BUZZ252');
+
+  // Step 3: Webhook matches when worker later takes BUZZ252 in WA group
+  const webhookMatched = matchWebhookShopeeOrder(storage.orders, {
+    no_order: 'BUZZ252',
+    no_target: '6281220844430',
+    store_name: 'BUZZ',
+    buyer_name: 'aulia',
+    quantity: 1,
+    tanggal: '01/12/2026',
+  });
+  assert.ok(webhookMatched);
+  assert.equal(webhookMatched.id, '2966-buzz-aulia');
+
+  // Step 4: Re-running sync is idempotent (ALREADY_SYNCED / WAITING_TAKE)
+  const apply2 = await syncWorkersFromBotSheets(storage, {
+    sourceType: 'csv',
+    sosmedCsvText,
+    spamWaCsvText,
+    minWibDate: '2026-12-01',
+    dryRun: false,
+  });
+  assert.equal(apply2.updatedWorkersCount, 0);
+  assert.equal(apply2.alreadySyncedCount, 3);
+  assert.equal(apply2.waitingTakeCount, 1);
+});
+
