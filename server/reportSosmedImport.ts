@@ -2372,7 +2372,8 @@ export async function syncWorkersFromBotSheets(
   }
 
   const existingOrders = await adapter.fetchExistingOrders();
-  const indexedOrders = existingOrders.map((order) => ({
+  const activeOrders = params.strictSheetRows ? existingOrders.filter(order => order.created_by !== '__DELETED__') : existingOrders;
+  const indexedOrders = activeOrders.map((order) => ({
     order,
     wibDate: toWibDateString(order.created_at),
     linkInfo: normalizeTargetLink(order.target_link || ''),
