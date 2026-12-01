@@ -27,6 +27,7 @@ import { INITIAL_PRODUCTS } from './src/data/initialProducts';
 import { Order, Product, PaymentStatus, MapsReview, ShopeeOrder } from './src/types';
 import { createClient } from '@supabase/supabase-js';
 import { loginHandler, meHandler, requireAuth, requireRole, saveAuthOverride, getSlotIndicatorName, AuthenticatedRequest } from './server/auth';
+import { hasPrivateWorkerSheets, readPrivateWorkerSheets } from './server/privateWorkerSheets';
 import {
   createSupabaseImportAdapter,
   generateImportPreview,
@@ -682,6 +683,7 @@ interface WorkerSheetConfig {
 }
 
 let lastAutoWorkerSyncMs = 0;
+let autoWorkerSyncInFlight = false;
 
 const serverCatalogSupabase = createClient(CATALOG_SUPABASE_URL, CATALOG_SUPABASE_ANON_KEY, {
   auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false }
@@ -2253,11 +2255,16 @@ app.post('/api/shopee_orders/sync-workers', requireRole('admin', 'adminshp'), as
 });
 
 app.post('/api/shopee_orders/auto-sync-workers', requireRole('admin', 'adminshp'), async (req, res) => {
+  if (autoWorkerSyncInFlight) {
+    return res.json({ success: true, configured: true, skipped: true });
+  }
+  autoWorkerSyncInFlight = true;
   try {
     const body = req.body || {};
     const force = Boolean(body.force);
     const clientSheetUrl = typeof body.sheetUrl === 'string' ? body.sheetUrl.trim() : '';
     const cfg = await loadWorkerSheetConfig();
+    const usePrivateSheets = hasPrivateWorkerSheets();
 
     let effectiveSheetUrl = cfg.sheetUrl;
     if (!effectiveSheetUrl && clientSheetUrl && isAllowedGoogleSheetUrl(clientSheetUrl)) {
@@ -2265,7 +2272,7 @@ app.post('/api/shopee_orders/auto-sync-workers', requireRole('admin', 'adminshp'
       await saveWorkerSheetConfig({ sheetUrl: clientSheetUrl });
     }
 
-    if (!effectiveSheetUrl || !isAllowedGoogleSheetUrl(effectiveSheetUrl)) {
+    if (!usePrivateSheets && (!effectiveSheetUrl || !isAllowedGoogleSheetUrl(effectiveSheetUrl))) {
       return res.json({
         success: true,
         configured: false,
@@ -2295,7 +2302,9 @@ app.post('/api/shopee_orders/auto-sync-workers', requireRole('admin', 'adminshp'
       sourceType: 'sheet_url',
       sheetUrl: effectiveSheetUrl,
       tabName: 'BOT_BOTH',
-      minWibDate: cfg.minWibDate || '',
+      prebuiltTabs: usePrivateSheets ? await readPrivateWorkerSheets() : undefined,
+      strictSheetRows: usePrivateSheets,
+      minWibDate: usePrivateSheets ? (process.env.WORKER_BOT_SYNC_FROM_WIB || DEFAULT_AUTO_CREATE_FROM_WIB) : cfg.minWibDate || '',
       autoCreateMissing: cfg.autoCreateMissing !== false,
       autoCreateMinWibDate: cfg.autoCreateMinWibDate || DEFAULT_AUTO_CREATE_FROM_WIB,
       dryRun: false,
@@ -2332,6 +2341,8 @@ app.post('/api/shopee_orders/auto-sync-workers', requireRole('admin', 'adminshp'
       createdOrdersCount: 0,
       error: err?.message || 'Gagal auto-sync worker sheet.',
     });
+  } finally {
+    autoWorkerSyncInFlight = false;
   }
 });
 

@@ -96,6 +96,34 @@ class MockImportStorage implements ImportStorageAdapter {
   }
 }
 
+test('private sheet sync keeps repeat orders separate and can run twice', async () => {
+  const target = 'https://www.instagram.com/p/example/';
+  const storage = new MockImportStorage([{
+    id: 'shp-original', order_type: 'REPORT_ALL_SOSMED', store_name: 'Toko', buyer_name: 'Klien',
+    service_type: 'Report Instagram', quantity: 100, target_link: target, work_order: '', worker_id: '',
+    created_at: '2026-12-01T12:00:00+07:00',
+  } as ExistingOrderRecord]);
+  const params = {
+    strictSheetRows: true, minWibDate: '2026-12-01',
+    sosmedCsvText: [
+      'Tanggal,No Order,Nama Toko,Nama Klien,LINK Target,SPAM,Order,Worker',
+      `01/12/2026,NA100,Toko,Klien,${target},Report Instagram,100,Ani`,
+      `01/12/2026,NA200,Toko,Klien,${target},Report Instagram,200,Ani`,
+      `01/12/2026,NA200,Toko,Klien,${target},Report Instagram,200,Ani`,
+      `02/12/2026,NA200,Toko,Klien,${target},Report Instagram,200,Ani`,
+    ].join('\n'),
+  };
+  const first = await syncWorkersFromBotSheets(storage, params);
+  assert.equal(first.updatedWorkOrdersCount, 1);
+  assert.equal(first.createdOrdersCount, 3);
+  assert.equal(storage.orders.find(o => o.id === 'shp-original')?.work_order, 'NA100');
+  assert.equal(storage.orders.filter(o => o.work_order === 'NA200' && o.quantity === 200).length, 3);
+  const second = await syncWorkersFromBotSheets(storage, params);
+  assert.equal(second.createdOrdersCount, 0);
+  assert.equal(second.updatedWorkOrdersCount, 0);
+  assert.equal(storage.orders.length, 4);
+});
+
 test('WIB date parsing & URL normalization handle Indonesian formats and tracking params', () => {
   assert.equal(parseFlexibleWibDate('29/11/2026').wibDate, '2026-11-29');
   assert.equal(parseFlexibleWibDate('29 Nov 2026').wibDate, '2026-11-29');

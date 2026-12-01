@@ -3129,7 +3129,7 @@ export default function AdminPanel({ currentLang, onInstallApp, onSwitchToAdminS
                                 }`}
                                 title="No Order Sheet"
                               >
-                                No Order: {order.work_order?.trim() ? order.work_order.trim() : '-'}
+                                No Order: {order.work_order?.trim() && !/^[-–—]+$/.test(order.work_order.trim()) ? order.work_order.trim() : 'Belum tersinkron'}
                               </span>
                               {order.created_by && (
                                 <span className="text-[9px] text-orange-600 font-bold block mt-1 bg-orange-50 px-1.5 py-0.5 rounded border border-orange-100/50 w-fit">

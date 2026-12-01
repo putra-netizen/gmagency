@@ -2281,7 +2281,7 @@ Format Chat : ${data.notes || '-'}`;
                                   }`}
                                   title="No Order Sheet"
                                 >
-                                  No Order: {order.work_order?.trim() ? order.work_order.trim() : '-'}
+                                  No Order: {order.work_order?.trim() && !/^[-–—]+$/.test(order.work_order.trim()) ? order.work_order.trim() : 'Belum tersinkron'}
                                 </span>
                                 <div className="flex flex-col gap-1 mt-1">
                                   <span className={`text-[8px] font-black px-1.5 py-0.5 rounded-md inline-block w-fit ${
