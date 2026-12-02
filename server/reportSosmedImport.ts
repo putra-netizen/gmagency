@@ -131,7 +131,7 @@ export interface ExistingOrderRecord extends ShopeeOrder {
 
 export interface ImportStorageAdapter {
   hasSecretKey(): boolean;
-  fetchExistingOrders(): Promise<ExistingOrderRecord[]>;
+  fetchExistingOrders(minWibDate?: string): Promise<ExistingOrderRecord[]>;
   fetchPaymentStatuses(orderIds: string[]): Promise<Record<string, string>>;
   insertShopeeOrder(order: Record<string, any>): Promise<{ error: string | null; duplicate?: boolean }>;
   deleteShopeeOrder(id: string): Promise<{ error: string | null }>;
@@ -143,7 +143,11 @@ export interface ImportStorageAdapter {
     sheetOrderNo: string;
     updatedBy: string;
   }): Promise<{ error: string | null }>;
-  updateShopeeOrderWorker?(id: string, updates: { worker_id?: string; work_order?: string; status?: string }): Promise<{ error: string | null }>;
+  updateShopeeOrderWorker?(
+    id: string,
+    updates: { worker_id?: string; work_order?: string; status?: string },
+    previous?: Pick<ExistingOrderRecord, 'worker_id' | 'work_order' | 'created_by'>
+  ): Promise<{ error: string | null }>;
   insertBotShopeeOrder?(order: Record<string, any>): Promise<{ error: string | null; duplicate?: boolean }>;
 }
 
@@ -241,15 +245,20 @@ export function createSupabaseImportAdapter(): ImportStorageAdapter {
   return {
     hasSecretKey: () => Boolean(adminClient),
 
-    async fetchExistingOrders(): Promise<ExistingOrderRecord[]> {
+    async fetchExistingOrders(minWibDate?: string): Promise<ExistingOrderRecord[]> {
       const allRows: ExistingOrderRecord[] = [];
       const pageSize = 1000;
       for (let from = 0; from < 50000; from += pageSize) {
-        const { data, error } = await readClient
+        let query = readClient
           .from('shopee_orders')
           .select('id,order_type,store_name,buyer_name,service_type,quantity,target_link,notes,formatted_text,worker_id,work_order,status,created_by,created_at')
           .order('created_at', { ascending: false })
+          .order('id', { ascending: true })
           .range(from, from + pageSize - 1);
+        if (minWibDate && /^\d{4}-\d{2}-\d{2}$/.test(minWibDate)) {
+          query = query.gte('created_at', minWibDate + 'T00:00:00+07:00');
+        }
+        const { data, error } = await query;
         if (error) {
           throw new Error(`Gagal membaca tabel shopee_orders dari Supabase: ${error.message}`);
         }
@@ -376,14 +385,22 @@ export function createSupabaseImportAdapter(): ImportStorageAdapter {
       return { error: `Skema tabel gm_pay_order_status tidak cocok atau gagal ditulis: ${lastErr || 'unknown error'}` };
     },
 
-    async updateShopeeOrderWorker(id: string, updates: { worker_id?: string; work_order?: string; status?: string }): Promise<{ error: string | null }> {
+    async updateShopeeOrderWorker(id, updates, previous) {
       const writeClient = adminClient || readClient;
       const patch: Record<string, any> = {};
       if (updates.worker_id !== undefined) patch.worker_id = updates.worker_id;
       if (updates.work_order !== undefined) patch.work_order = updates.work_order;
       if (updates.status !== undefined) patch.status = updates.status;
       if (Object.keys(patch).length === 0) return { error: null };
-      const { error } = await writeClient.from('shopee_orders').update(patch).eq('id', id);
+      let request = writeClient.from('shopee_orders').update(patch).eq('id', id);
+      if (previous) {
+        for (const key of ['worker_id', 'work_order', 'created_by'] as const) {
+          request = previous[key] == null ? request.is(key, null) : request.eq(key, previous[key]);
+        }
+        const { data, error } = await request.select('id');
+        return { error: error?.message || (data?.length === 1 ? null : 'Order berubah saat sinkronisasi.') };
+      }
+      const { error } = await request;
       return { error: error ? error.message : null };
     },
 
@@ -2371,7 +2388,7 @@ export async function syncWorkersFromBotSheets(
     }
   }
 
-  const existingOrders = await adapter.fetchExistingOrders();
+  const existingOrders = await adapter.fetchExistingOrders(params.strictSheetRows ? minWibDate : undefined);
   const activeOrders = params.strictSheetRows ? existingOrders.filter(order => order.created_by !== '__DELETED__') : existingOrders;
   const indexedOrders = activeOrders.map((order) => ({
     order,
@@ -2714,7 +2731,9 @@ export async function syncWorkersFromBotSheets(
       }
 
       if (!dryRun && adapter.updateShopeeOrderWorker) {
-        const updateRes = await adapter.updateShopeeOrderWorker(winner.ex.order.id, patch);
+        const updateRes = await adapter.updateShopeeOrderWorker(
+          winner.ex.order.id, patch, params.strictSheetRows ? winner.ex.order : undefined
+        );
         if (updateRes.error) {
           failedCount++;
           matchedItems.push({

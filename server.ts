@@ -682,8 +682,10 @@ interface WorkerSheetConfig {
   lastSyncedAt: string | null;
 }
 
+const WORKER_AUTO_SYNC_INTERVAL_MS = 30000;
 let lastAutoWorkerSyncMs = 0;
-let autoWorkerSyncInFlight = false;
+let lastWorkerChangesAt = 0;
+let autoWorkerSyncInFlight: ReturnType<typeof runAutoWorkerSync> | undefined;
 
 const serverCatalogSupabase = createClient(CATALOG_SUPABASE_URL, CATALOG_SUPABASE_ANON_KEY, {
   auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false }
@@ -2173,7 +2175,7 @@ function mirrorWorkerSyncResultToLocalDb(result: Awaited<ReturnType<typeof syncW
   if (!db.shopee_orders) db.shopee_orders = [];
   let changed = false;
   for (const item of result.matchedItems) {
-    if (item.status === 'UPDATED') {
+    if (item.status === 'UPDATED' || (item.status === 'WAITING_TAKE' && item.workOrderUpdated)) {
       const idx = db.shopee_orders.findIndex((o: any) => o.id === item.matchedOrderId);
       if (idx !== -1) {
         if (item.nextWorker) db.shopee_orders[idx].worker_id = item.nextWorker;
@@ -2254,95 +2256,82 @@ app.post('/api/shopee_orders/sync-workers', requireRole('admin', 'adminshp'), as
   }
 });
 
-app.post('/api/shopee_orders/auto-sync-workers', requireRole('admin', 'adminshp'), async (req, res) => {
-  if (autoWorkerSyncInFlight) {
-    return res.json({ success: true, configured: true, skipped: true });
+async function runAutoWorkerSync(force: boolean, clientSheetUrl: string) {
+  const emptyCounts = {
+    updatedWorkersCount: 0,
+    updatedWorkOrdersCount: 0,
+    createdOrdersCount: 0,
+  };
+  if (!force && Date.now() - lastAutoWorkerSyncMs < WORKER_AUTO_SYNC_INTERVAL_MS) {
+    return { success: true, configured: true, skipped: true, cachedCooldown: true,
+      workerChangesAt: lastWorkerChangesAt, ...emptyCounts };
   }
-  autoWorkerSyncInFlight = true;
+
+  const cfg = await loadWorkerSheetConfig();
+  const usePrivateSheets = hasPrivateWorkerSheets();
+  let effectiveSheetUrl = cfg.sheetUrl;
+  if (!usePrivateSheets && !effectiveSheetUrl && clientSheetUrl && isAllowedGoogleSheetUrl(clientSheetUrl)) {
+    effectiveSheetUrl = clientSheetUrl;
+    await saveWorkerSheetConfig({ sheetUrl: clientSheetUrl });
+  }
+  if (!usePrivateSheets && (!effectiveSheetUrl || !isAllowedGoogleSheetUrl(effectiveSheetUrl))) {
+    return { success: true, configured: false, skipped: true, workerChangesAt: lastWorkerChangesAt, ...emptyCounts };
+  }
+  lastAutoWorkerSyncMs = Date.now();
+
+  const result = await syncWorkersFromBotSheets(createSupabaseImportAdapter(), {
+    sourceType: 'sheet_url',
+    sheetUrl: effectiveSheetUrl,
+    tabName: 'BOT_BOTH',
+    prebuiltTabs: usePrivateSheets ? await readPrivateWorkerSheets() : undefined,
+    strictSheetRows: usePrivateSheets,
+    minWibDate: usePrivateSheets ? (process.env.WORKER_BOT_SYNC_FROM_WIB || DEFAULT_AUTO_CREATE_FROM_WIB) : cfg.minWibDate || '',
+    autoCreateMissing: cfg.autoCreateMissing !== false,
+    autoCreateMinWibDate: cfg.autoCreateMinWibDate || DEFAULT_AUTO_CREATE_FROM_WIB,
+    dryRun: false,
+  });
+
+  if (result.updatedWorkersCount || result.updatedWorkOrdersCount || result.createdOrdersCount) {
+    lastWorkerChangesAt = Math.max(Date.now(), lastWorkerChangesAt + 1);
+    clearServerSupabaseCache('shopee_orders');
+    clearServerSupabaseCache('shopee-orders');
+    mirrorWorkerSyncResultToLocalDb(result);
+    await saveWorkerSheetConfig({ lastSyncedAt: new Date(lastWorkerChangesAt).toISOString() });
+  }
+  if (!result.success) {
+    console.warn('Auto worker sync had failed rows:', result.failedCount);
+  }
+
+  return {
+    success: result.success,
+    configured: true,
+    skipped: false,
+    workerChangesAt: lastWorkerChangesAt,
+    updatedWorkersCount: result.updatedWorkersCount,
+    updatedWorkOrdersCount: result.updatedWorkOrdersCount,
+    createdOrdersCount: result.createdOrdersCount,
+    waitingTakeCount: result.waitingTakeCount,
+    matchedCount: result.matchedCount,
+  };
+}
+
+function getWorkerAutoSync(force = false, clientSheetUrl = '') {
+  if (!autoWorkerSyncInFlight) {
+    autoWorkerSyncInFlight = runAutoWorkerSync(force, clientSheetUrl).finally(() => {
+      autoWorkerSyncInFlight = undefined;
+    });
+  }
+  return autoWorkerSyncInFlight;
+}
+
+app.post('/api/shopee_orders/auto-sync-workers', requireRole('admin', 'adminshp'), async (req, res) => {
   try {
     const body = req.body || {};
-    const force = Boolean(body.force);
     const clientSheetUrl = typeof body.sheetUrl === 'string' ? body.sheetUrl.trim() : '';
-    const cfg = await loadWorkerSheetConfig();
-    const usePrivateSheets = hasPrivateWorkerSheets();
-
-    let effectiveSheetUrl = cfg.sheetUrl;
-    if (!effectiveSheetUrl && clientSheetUrl && isAllowedGoogleSheetUrl(clientSheetUrl)) {
-      effectiveSheetUrl = clientSheetUrl;
-      await saveWorkerSheetConfig({ sheetUrl: clientSheetUrl });
-    }
-
-    if (!usePrivateSheets && (!effectiveSheetUrl || !isAllowedGoogleSheetUrl(effectiveSheetUrl))) {
-      return res.json({
-        success: true,
-        configured: false,
-        skipped: true,
-        updatedWorkersCount: 0,
-        updatedWorkOrdersCount: 0,
-        createdOrdersCount: 0,
-      });
-    }
-
-    const now = Date.now();
-    if (!force && now - lastAutoWorkerSyncMs < 20000) {
-      return res.json({
-        success: true,
-        configured: true,
-        skipped: true,
-        cachedCooldown: true,
-        updatedWorkersCount: 0,
-        updatedWorkOrdersCount: 0,
-        createdOrdersCount: 0,
-      });
-    }
-    lastAutoWorkerSyncMs = now;
-
-    const adapter = createSupabaseImportAdapter();
-    const result = await syncWorkersFromBotSheets(adapter, {
-      sourceType: 'sheet_url',
-      sheetUrl: effectiveSheetUrl,
-      tabName: 'BOT_BOTH',
-      prebuiltTabs: usePrivateSheets ? await readPrivateWorkerSheets() : undefined,
-      strictSheetRows: usePrivateSheets,
-      minWibDate: usePrivateSheets ? (process.env.WORKER_BOT_SYNC_FROM_WIB || DEFAULT_AUTO_CREATE_FROM_WIB) : cfg.minWibDate || '',
-      autoCreateMissing: cfg.autoCreateMissing !== false,
-      autoCreateMinWibDate: cfg.autoCreateMinWibDate || DEFAULT_AUTO_CREATE_FROM_WIB,
-      dryRun: false,
-    });
-
-    if (result.updatedWorkersCount > 0 || result.updatedWorkOrdersCount > 0 || result.createdOrdersCount > 0) {
-      clearServerSupabaseCache('shopee_orders');
-      clearServerSupabaseCache('shopee-orders');
-      mirrorWorkerSyncResultToLocalDb(result);
-    }
-
-    await saveWorkerSheetConfig({
-      lastSyncedAt: new Date().toISOString(),
-    });
-
-    return res.json({
-      success: result.success,
-      configured: true,
-      skipped: false,
-      updatedWorkersCount: result.updatedWorkersCount,
-      updatedWorkOrdersCount: result.updatedWorkOrdersCount,
-      createdOrdersCount: result.createdOrdersCount,
-      waitingTakeCount: result.waitingTakeCount,
-      matchedCount: result.matchedCount,
-    });
+    return res.json(await getWorkerAutoSync(Boolean(body.force), clientSheetUrl));
   } catch (err: any) {
     console.warn('Auto worker sync warning:', err?.message || err);
-    return res.json({
-      success: false,
-      configured: true,
-      skipped: true,
-      updatedWorkersCount: 0,
-      updatedWorkOrdersCount: 0,
-      createdOrdersCount: 0,
-      error: err?.message || 'Gagal auto-sync worker sheet.',
-    });
-  } finally {
-    autoWorkerSyncInFlight = false;
+    return res.status(502).json({ success: false, error: 'Gagal auto-sync worker sheet.' });
   }
 });
 
@@ -3085,6 +3074,15 @@ async function startServer() {
 
   const server = app.listen(PORT, HOST, () => {
     console.log(`GM AGENCY Server listening on http://${HOST}:${PORT}`);
+    if (process.env.NODE_ENV === 'production' && hasPrivateWorkerSheets()) {
+      const syncWorkers = () => {
+        void getWorkerAutoSync().catch(error => console.warn('Background worker sync warning:', error?.message || error));
+      };
+      syncWorkers();
+      const timer = setInterval(syncWorkers, WORKER_AUTO_SYNC_INTERVAL_MS);
+      timer.unref();
+      server.once('close', () => clearInterval(timer));
+    }
   });
 
   server.on('error', (err: any) => {
