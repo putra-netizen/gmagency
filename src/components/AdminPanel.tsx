@@ -1083,6 +1083,7 @@ export default function AdminPanel({ currentLang, onInstallApp, onSwitchToAdminS
 
   // Load Admin Dashboard Data
   const [isStatsLoading, setIsStatsLoading] = useState(false);
+  const workerChangesSeenAt = useRef(0);
   const triggerBotWorkerAutoSync = async (force: boolean = false): Promise<boolean> => {
     try {
       const savedSheetUrl = localStorage.getItem('gm_worker_bot_sheet_url') || '';
@@ -1093,11 +1094,14 @@ export default function AdminPanel({ currentLang, onInstallApp, onSwitchToAdminS
       });
       if (!res.ok) return false;
       const data = await res.json();
+      const changesAt = Number(data?.workerChangesAt) || 0;
       const changed =
+        changesAt > workerChangesSeenAt.current ||
         (data?.updatedWorkersCount || 0) > 0 ||
         (data?.updatedWorkOrdersCount || 0) > 0 ||
         (data?.createdOrdersCount || 0) > 0;
       if (changed) {
+        workerChangesSeenAt.current = Math.max(workerChangesSeenAt.current, changesAt);
         clearSupabaseCache('shopee_orders');
         clearSupabaseCache('shopee-orders');
       }
@@ -1152,6 +1156,20 @@ export default function AdminPanel({ currentLang, onInstallApp, onSwitchToAdminS
 
   useEffect(() => {
     loadDashboardData(false);
+    const refreshWorkerAssignments = () => {
+      if (document.hidden) return;
+      void triggerBotWorkerAutoSync().then(changed => {
+        if (!changed) return;
+        const now = Date.now();
+        return dbGetShopeeOrders(50000, true).then(rows => setShopeeOrders(rows.map(row => {
+          const lock = recentLocalStatusUpdates.current.get(row.id);
+          return lock && now - lock.timestamp < 60000 ? { ...row, status: lock.status as typeof row.status } : row;
+        })));
+      }).catch(console.error);
+    };
+    const workerInterval = setInterval(refreshWorkerAssignments, 30000);
+    window.addEventListener('focus', refreshWorkerAssignments);
+
     // Relaxed background sync: 3 minutes interval (180,000 ms) with cache-aware queries
     const interval = setInterval(() => {
       if (document.hidden) return;
@@ -1250,6 +1268,8 @@ export default function AdminPanel({ currentLang, onInstallApp, onSwitchToAdminS
 
     return () => {
       clearInterval(interval);
+      clearInterval(workerInterval);
+      window.removeEventListener('focus', refreshWorkerAssignments);
       window.removeEventListener('gm_spreadsheet_data_synced', handleAutoSynced);
       window.removeEventListener('gm_supabase_data_synced', handleAutoSynced);
     };

@@ -715,6 +715,7 @@ export default function AdminShpPanel({ currentLang, onReturnToGmAdmin, viewAsSl
     };
   }, []);
 
+  const workerChangesSeenAt = useRef(0);
   const triggerBotWorkerAutoSync = async (force: boolean = false): Promise<boolean> => {
     try {
       const savedSheetUrl = localStorage.getItem('gm_worker_bot_sheet_url') || '';
@@ -725,11 +726,14 @@ export default function AdminShpPanel({ currentLang, onReturnToGmAdmin, viewAsSl
       });
       if (!res.ok) return false;
       const data = await res.json();
+      const changesAt = Number(data?.workerChangesAt) || 0;
       const changed =
+        changesAt > workerChangesSeenAt.current ||
         (data?.updatedWorkersCount || 0) > 0 ||
         (data?.updatedWorkOrdersCount || 0) > 0 ||
         (data?.createdOrdersCount || 0) > 0;
       if (changed) {
+        workerChangesSeenAt.current = Math.max(workerChangesSeenAt.current, changesAt);
         clearSupabaseCache('shopee_orders');
         clearSupabaseCache('shopee-orders');
       }
@@ -822,6 +826,15 @@ export default function AdminShpPanel({ currentLang, onReturnToGmAdmin, viewAsSl
     window.addEventListener('gm_spreadsheet_data_synced', handleSyncedEvent);
     window.addEventListener('gm_supabase_data_synced', handleSyncedEvent);
 
+    const refreshWorkerAssignments = () => {
+      if (!isAuthenticated || document.hidden) return;
+      void triggerBotWorkerAutoSync().then(changed => {
+        if (changed) return dbGetShopeeOrders(50000, true).then(setShopeeOrders);
+      }).catch(console.error);
+    };
+    const workerInterval = setInterval(refreshWorkerAssignments, 30000);
+    window.addEventListener('focus', refreshWorkerAssignments);
+
     // Background polling interval relaxed to 120s with cache-awareness to stay well within 150MB/day quota
     const autoRefreshInterval = setInterval(() => {
       if (!isAuthenticated || document.hidden) return;
@@ -867,6 +880,8 @@ export default function AdminShpPanel({ currentLang, onReturnToGmAdmin, viewAsSl
 
     return () => {
       clearInterval(autoRefreshInterval);
+      clearInterval(workerInterval);
+      window.removeEventListener('focus', refreshWorkerAssignments);
       window.removeEventListener('adminshp-logout', handleLogoutEvent);
       window.removeEventListener('adminshp-refresh', handleManualRefreshEvent);
       window.removeEventListener('adminshp-navigate-shopee', handleNavigateShopee);
