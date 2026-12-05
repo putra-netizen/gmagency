@@ -2980,7 +2980,7 @@ export default function AdminPanel({ currentLang, onInstallApp, onSwitchToAdminS
                         <th className="px-4 py-3">Store / Pembeli</th>
                         <th className="px-4 py-3">Jenis Jasa</th>
                         <th className="px-4 py-3">Slot/Pcs</th>
-                        <th className="px-4 py-3">Target & Format</th>
+                        <th className="px-4 py-3">Target &amp; Clue</th>
                         <th className="px-4 py-3 text-center">Worker</th>
                         <th className="px-4 py-3 text-center">Aksi</th>
                       </tr>
@@ -3070,7 +3070,7 @@ export default function AdminPanel({ currentLang, onInstallApp, onSwitchToAdminS
                               {order.quantity} Pcs
                             </td>
 
-                            {/* Target & Formatted Text */}
+                            {/* Target & Clue */}
                             <td className="px-4 py-3 space-y-1">
                               <span className="text-[10px] text-slate-800 font-medium truncate block max-w-full font-mono bg-slate-50 px-1.5 py-0.5 rounded border border-slate-100" title={order.target_link}>
                                 {order.target_link}
@@ -3080,18 +3080,6 @@ export default function AdminPanel({ currentLang, onInstallApp, onSwitchToAdminS
                                   Notes: {order.notes}
                                 </span>
                               )}
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  navigator.clipboard.writeText(formatStr);
-                                  setCopiedShopeeId(order.id);
-                                  setTimeout(() => setCopiedShopeeId(null), 2000);
-                                }}
-                                className="inline-flex items-center gap-1.5 text-[9px] font-bold text-blue-600 hover:text-blue-800 uppercase tracking-wider bg-blue-50 px-2 py-0.5 rounded-lg transition-colors cursor-pointer font-sans"
-                              >
-                                <Copy className="h-3 w-3" />
-                                <span>{copiedShopeeId === order.id ? 'Tersalin!' : 'Salin Format'}</span>
-                              </button>
                             </td>
                             {/* Worker */}
                             <td className="px-3 py-3 text-center">
