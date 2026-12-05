@@ -188,6 +188,34 @@ export function resolveAuthPayloadFromSupabaseUser(supaUser: { email?: string | 
   };
 }
 
+export async function resolveRegisteredSupabaseRole(user: {
+  id: string;
+  email?: string | null;
+  user_metadata?: unknown;
+}): Promise<AuthPayload> {
+  if (!supabaseAuthClient) throw new Error('Supabase Auth belum tersedia.');
+  const { data, error } = await supabaseAuthClient
+    .from('user_roles')
+    .select('role,username,slot,display_name')
+    .eq('user_id', user.id)
+    .maybeSingle();
+  if (error) throw error;
+  if (!data || !['admin', 'adminshp', 'finance', 'worker'].includes(data.role)) {
+    return resolveAuthPayloadFromSupabaseUser(user);
+  }
+
+  const role: AuthPayload['role'] = data.role;
+  const username = data.username || user.email?.split('@')[0] || 'user';
+  const slot = role === 'admin' ? undefined : data.slot || undefined;
+  return {
+    username,
+    role,
+    name: data.display_name || username,
+    slot,
+    inputer: role === 'admin' ? 'owner' : getSlotIndicatorName(slot || username),
+  };
+}
+
 const JWT_SECRET = process.env.JWT_SECRET || 'gm-agency-jwt-secure-auth-secret-key-2026';
 const TOKEN_EXPIRY = '8h';
 
@@ -461,7 +489,7 @@ export async function loginHandler(req: Request, res: Response): Promise<void> {
           });
 
           if (data?.user && !error) {
-            const payload = resolveAuthPayloadFromSupabaseUser(data.user, testEmail);
+            const payload = await resolveRegisteredSupabaseRole(data.user);
             resetRateLimit(clientIp, normUser);
 
             const token = jwt.sign(payload, JWT_SECRET, { expiresIn: TOKEN_EXPIRY });
@@ -592,7 +620,7 @@ export async function requireAuth(req: AuthenticatedRequest, res: Response, next
       try {
         const { data, error } = await supabaseAuthClient.auth.getUser(token);
         if (!error && data?.user) {
-          req.user = resolveAuthPayloadFromSupabaseUser(data.user);
+          req.user = await resolveRegisteredSupabaseRole(data.user);
           next();
           return;
         }
