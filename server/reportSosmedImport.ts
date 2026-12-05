@@ -2063,6 +2063,24 @@ export function cleanWorkerValue(raw: string | null | undefined): string {
   return s;
 }
 
+/** Use only after the caller has matched channel, WIB date, store, buyer and quantity. */
+export function pickBlankTargetAssignmentOrder(orders: ExistingOrderRecord[], sheetNumber: string) {
+  if (orders.length === 1) return orders[0];
+  const number = cleanWorkerValue(sheetNumber).toUpperCase();
+  if (!number) return undefined;
+  const hasNumber = (order: ExistingOrderRecord) => cleanWorkerValue(order.work_order).toUpperCase() === number;
+  const manual = orders.filter(order =>
+    !order.id.startsWith('shp-bot-') && normalizeTargetLink(order.target_link).canonicalUrl &&
+    (!cleanWorkerValue(order.work_order) || hasNumber(order))
+  );
+  if (manual.length === 1 && orders.every(order => order.id === manual[0].id ||
+      (hasNumber(order) && order.id.startsWith('shp-bot-') && !normalizeTargetLink(order.target_link).canonicalUrl))) {
+    return manual[0];
+  }
+  const numbered = orders.filter(hasNumber);
+  return numbered.length === 1 ? numbered[0] : undefined;
+}
+
 export function normalizeAdminCreator(rawAdmin: string | null | undefined): string {
   const clean = String(rawAdmin || '').trim();
   const low = clean.toLowerCase().replace(/\s+/g, ' ');
@@ -2414,6 +2432,7 @@ export async function syncWorkersFromBotSheets(
   const strictKey = (type: string, date: string | null, qty: number, store: string, buyer: string, link: string) =>
     JSON.stringify([type, date, qty, store, buyer, link]);
   const strictOrders = new Map<string, typeof indexedOrders>();
+  const strictDetails = new Map<string, typeof indexedOrders>();
   if (params.strictSheetRows) {
     for (const item of indexedOrders) {
       const key = strictKey(item.order.order_type, item.wibDate, Number(item.order.quantity),
@@ -2421,6 +2440,11 @@ export async function syncWorkersFromBotSheets(
       const entries = strictOrders.get(key) || [];
       entries.push(item);
       strictOrders.set(key, entries);
+      const detailKey = strictKey(item.order.order_type, item.wibDate, Number(item.order.quantity),
+        item.normStore, item.normBuyer, '');
+      const matches = strictDetails.get(detailKey) || [];
+      matches.push(item);
+      strictDetails.set(detailKey, matches);
     }
   }
 
@@ -2456,10 +2480,13 @@ export async function syncWorkersFromBotSheets(
       normalizeTargetLink(cells[cols.linkIdx] || '').canonicalUrl
     );
     const repeatedSheetKeys = new Map<string, number>();
-    if (params.strictSheetRows && params.reflectSheetWorkers) {
+    const numberedSheetKeys = new Map<string, number>();
+    if (params.strictSheetRows) {
       for (const row of tab.rows) {
         const key = sheetIdentity(row.cells);
         repeatedSheetKeys.set(key, (repeatedSheetKeys.get(key) || 0) + 1);
+        const numberedKey = JSON.stringify([key, cleanWorkerValue(row.cells[cols.noOrderIdx]).toUpperCase()]);
+        numberedSheetKeys.set(numberedKey, (numberedSheetKeys.get(numberedKey) || 0) + 1);
       }
     }
 
@@ -2518,8 +2545,18 @@ export async function syncWorkersFromBotSheets(
 
       const candidates: Array<{ ex: typeof indexedOrders[number]; score: number; reason: string }> = [];
       const identity = strictKey(sheetOrderType, wibDate, quantity, normSheetStore, normSheetBuyer, linkInfo.canonicalUrl);
+      const isBlankTarget = params.strictSheetRows && !linkInfo.canonicalUrl && Boolean(normSheetStore && normSheetBuyer && quantity > 0);
+      const sameDetails = isBlankTarget ? strictDetails.get(identity) || [] : [];
+      const blankTargetMatch = isBlankTarget ? pickBlankTargetAssignmentOrder(sameDetails.map(item => item.order), sheetOrderNo) : undefined;
+      const repeatedBlankTargetNumber = isBlankTarget && (numberedSheetKeys.get(JSON.stringify([identity, sheetOrderNo.toUpperCase()])) || 0) > 1;
+      if (isBlankTarget && sameDetails.length && (repeatedBlankTargetNumber || !blankTargetMatch ||
+          ((repeatedSheetKeys.get(identity) || 0) > 1 &&
+            (!sheetOrderNo || cleanWorkerValue(blankTargetMatch.work_order).toUpperCase() !== sheetOrderNo.toUpperCase())))) {
+        ambiguousCount++;
+        continue;
+      }
       const orderCandidates = params.strictSheetRows
-        ? strictOrders.get(identity) || []
+        ? isBlankTarget ? sameDetails.filter(item => item.order.id === blankTargetMatch?.id) : strictOrders.get(identity) || []
         : indexedOrders;
       for (const ex of orderCandidates) {
         if (usedOrderIds.has(ex.order.id)) continue;
@@ -2527,7 +2564,7 @@ export async function syncWorkersFromBotSheets(
           const knownNo = cleanWorkerValue(ex.order.work_order);
           const sameNo = Boolean(sheetOrderNo && knownNo.toUpperCase() === sheetOrderNo.toUpperCase());
           if ((knownNo && sheetOrderNo && !sameNo && !changedFields?.number) ||
-              (!sameNo && !linkInfo.canonicalUrl)) continue;
+              (!sameNo && !linkInfo.canonicalUrl && !blankTargetMatch)) continue;
           candidates.push({ ex, score: sameNo ? 2 : 1, reason: sameNo ? 'No Order dan baris spreadsheet cocok' : 'Tanggal WIB, target, toko, klien, dan jumlah cocok' });
           continue;
         }

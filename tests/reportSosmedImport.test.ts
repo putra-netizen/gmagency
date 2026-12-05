@@ -129,6 +129,34 @@ test('private assignment sync reads historical changes and refuses repeat-order 
   ]), /pesanan serupa/);
 });
 
+test('blank sheet targets can match a unique order without mixing manual and bot rows', async () => {
+  const original = { ...assignmentOrder, work_order: 'WA968' };
+  const shadow = { ...original, id: 'shp-bot-wa-wa968', target_link: '' };
+  const tab = assignmentSheet('WA968', 'Budi');
+  tab.rows[0].cells[4] = '-';
+  assert.equal(findAssignmentRow(tab, original, [original, shadow]).rowNumber, 2);
+  assert.equal(findAssignmentRow(tab, assignmentOrder, [assignmentOrder, shadow]).rowNumber, 2);
+  assert.throws(() => findAssignmentRow(tab, shadow, [original, shadow]), /belum bisa dipastikan/);
+
+  const blankNumber = assignmentSheet();
+  blankNumber.rows[0].cells[4] = '';
+  assert.equal(findAssignmentRow(blankNumber, assignmentOrder, [assignmentOrder]).rowNumber, 2);
+  assert.throws(() => findAssignmentRow(blankNumber, assignmentOrder, [
+    assignmentOrder, { ...assignmentOrder, id: 'shp-repeat', target_link: '' },
+  ]), /belum bisa dipastikan/);
+
+  const unrelated = assignmentSheet('WA968');
+  unrelated.rows[0].cells[4] = 'https://example.test/another-target';
+  assert.throws(() => findAssignmentRow(unrelated, original, [original]), /target berbeda/);
+
+  const storage = new MockImportStorage([original, shadow]);
+  await syncWorkersFromBotSheets(storage, {
+    prebuiltTabs: [tab], strictSheetRows: true, reflectSheetWorkers: true, autoCreateMissing: false,
+  });
+  assert.equal(storage.orders.find(order => order.id === original.id)?.worker_id, 'Budi');
+  assert.equal(storage.orders.find(order => order.id === shadow.id)?.worker_id, '');
+});
+
 test('manual assignment writes just the confirmed Worker or No Order cell', async (t) => {
   const { privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048,
     privateKeyEncoding: { format: 'pem', type: 'pkcs8' }, publicKeyEncoding: { format: 'pem', type: 'spki' },
