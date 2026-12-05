@@ -2,7 +2,7 @@ import { createHash, sign } from 'node:crypto';
 import { createClient } from '@supabase/supabase-js';
 import {
   cleanWorkerValue, detectColumns, getServerSupabaseConfig, normalizeName, normalizeTargetLink,
-  parseFlexibleWibDate, toWibDateString,
+  parseFlexibleWibDate, pickBlankTargetAssignmentOrder, toWibDateString,
 } from './reportSosmedImport';
 import type { ExistingOrderRecord, ParsedSheetTabResult } from './reportSosmedImport';
 
@@ -79,30 +79,46 @@ export function findAssignmentRow(tab: ParsedSheetTabResult, order: ExistingOrde
   const store = normalizeName(order.store_name);
   const buyer = normalizeName(order.buyer_name);
   const currentNo = cleanWorkerValue(order.work_order).toUpperCase();
-  const candidates = tab.rows.filter(({ cells }) =>
+  const matchingDetails = tab.rows.filter(({ cells }) =>
     date && parseFlexibleWibDate(cells[cols.dateIdx]).wibDate === date &&
     normalizeName(cells[cols.storeIdx]) === store && normalizeName(cells[cols.buyerIdx]) === buyer &&
-    normalizeTargetLink(cells[cols.linkIdx] || '').canonicalUrl === target &&
     (cells[cols.qtyIdx] || '').split('+').reduce((sum, part) => sum + (Number(part.replace(/[^\d]/g, '')) || 0), 0) === Number(order.quantity)
   );
+  const candidates = matchingDetails.filter(({ cells }) =>
+    normalizeTargetLink(cells[cols.linkIdx] || '').canonicalUrl === target);
   const identified = candidates.filter(({ cells }) =>
     currentNo && cleanWorkerValue(cells[cols.noOrderIdx]).toUpperCase() === currentNo
   );
-  const similarOrders = orders.filter(other => other.id !== order.id && other.created_by !== '__DELETED__' &&
+  const sameDetails = orders.filter(other => other.created_by !== '__DELETED__' &&
     other.order_type === order.order_type && toWibDateString(other.created_at) === date &&
     normalizeName(other.store_name) === store && normalizeName(other.buyer_name) === buyer &&
-    Number(other.quantity) === Number(order.quantity) &&
+    Number(other.quantity) === Number(order.quantity));
+  const similarOrders = sameDetails.filter(other => other.id !== order.id &&
     normalizeTargetLink(other.target_link).canonicalUrl === target);
-  if (identified.length === 1 &&
+  if (target && identified.length === 1 &&
       !similarOrders.some(other => cleanWorkerValue(other.work_order).toUpperCase() === currentNo)) {
     return { ...identified[0], cols };
   }
-  if (!target || candidates.length !== 1 || similarOrders.length) {
-    throw new WorkerSheetConflict(candidates.length
-      ? 'Ada pesanan serupa. Baris spreadsheet belum bisa ditentukan dengan aman.'
-      : 'Baris pesanan belum ditemukan di spreadsheet.');
+  if (target && candidates.length === 1 && similarOrders.length === 0) {
+    const sheetNumber = cleanWorkerValue(candidates[0].cells[cols.noOrderIdx]).toUpperCase();
+    if (!currentNo || !sheetNumber || currentNo === sheetNumber) return { ...candidates[0], cols };
   }
-  return { ...candidates[0], cols };
+  if (store && buyer && Number(order.quantity) > 0) {
+    const exactNumber = matchingDetails.filter(({ cells }) =>
+      currentNo && cleanWorkerValue(cells[cols.noOrderIdx]).toUpperCase() === currentNo);
+    const possible = exactNumber.length ? exactNumber : matchingDetails;
+    if (possible.length === 1 && !normalizeTargetLink(possible[0].cells[cols.linkIdx] || '').canonicalUrl) {
+      const row = possible[0];
+      const sheetNumber = cleanWorkerValue(row.cells[cols.noOrderIdx]);
+      if ((!currentNo || !sheetNumber || sheetNumber.toUpperCase() === currentNo) &&
+          pickBlankTargetAssignmentOrder(sameDetails, sheetNumber)?.id === order.id) {
+        return { ...row, cols };
+      }
+    }
+  }
+  throw new WorkerSheetConflict(matchingDetails.length
+    ? 'Ada pesanan serupa atau target berbeda. Baris spreadsheet belum bisa dipastikan.'
+    : 'Baris pesanan belum ditemukan di spreadsheet.');
 }
 
 type AssignmentSnapshot = Map<string, { identity: string; worker: string; number: string }>;
