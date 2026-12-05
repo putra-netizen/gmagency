@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { generateKeyPairSync } from 'node:crypto';
+import { changedAssignments, findAssignmentRow, snapshotAssignments, writePrivateAssignment } from '../server/privateWorkerSheets';
 import {
   generateImportPreview,
   executeConfirmImport,
@@ -95,6 +97,73 @@ class MockImportStorage implements ImportStorageAdapter {
     return { error: null };
   }
 }
+
+const assignmentOrder: ExistingOrderRecord = {
+  id: 'shp-assignment', order_type: 'REPORT_ALL_SOSMED', store_name: 'Toko', buyer_name: 'Klien',
+  service_type: 'Report Instagram', quantity: 100, target_link: 'https://www.instagram.com/p/example/',
+  work_order: '', worker_id: '', formatted_text: '', created_at: '2026-11-28T12:00:00+07:00',
+};
+
+function assignmentSheet(number = '', worker = ''): ParsedSheetTabResult {
+  return {
+    tabName: 'REPORT ALL SOSMED',
+    headers: ['Tanggal', 'No Order', 'Nama Toko', 'Nama Klien', 'Link Target', 'SPAM', 'Order', 'Worker'],
+    rows: [{ rowNumber: 2, cells: ['28/11/2026', number, 'Toko', 'Klien', assignmentOrder.target_link, '', '100', worker] }],
+  };
+}
+
+test('private assignment sync reads historical changes and refuses repeat-order ambiguity', async () => {
+  const original = assignmentSheet('', 'Ani');
+  const revised = assignmentSheet('', 'Budi');
+  const changes = changedAssignments(snapshotAssignments([original]), snapshotAssignments([revised]));
+  assert.deepEqual([...changes], [['REPORT ALL SOSMED:2', { worker: true, number: false }]]);
+  const storage = new MockImportStorage([{ ...assignmentOrder, worker_id: 'Ani' }]);
+  await syncWorkersFromBotSheets(storage, {
+    prebuiltTabs: [revised], strictSheetRows: true, reflectSheetWorkers: true,
+    changedAssignmentRows: changes, autoCreateMissing: false,
+  });
+  assert.equal(storage.orders[0].worker_id, 'Budi');
+  assert.equal(changedAssignments(snapshotAssignments([revised]), snapshotAssignments([assignmentSheet()])).size, 0);
+  assert.throws(() => findAssignmentRow(original, assignmentOrder, [
+    assignmentOrder, { ...assignmentOrder, id: 'shp-repeat' },
+  ]), /pesanan serupa/);
+});
+
+test('manual assignment writes just the confirmed Worker or No Order cell', async (t) => {
+  const { privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048,
+    privateKeyEncoding: { format: 'pem', type: 'pkcs8' }, publicKeyEncoding: { format: 'pem', type: 'spki' },
+  });
+  const oldKey = process.env.GOOGLE_SERVICE_ACCOUNT_KEY;
+  const oldSheet = process.env.WORKER_BOT_SOSMED_SHEET_ID;
+  process.env.GOOGLE_SERVICE_ACCOUNT_KEY = JSON.stringify({ client_email: 'test@example.test', private_key: privateKey });
+  process.env.WORKER_BOT_SOSMED_SHEET_ID = 'test_sheet';
+  t.after(() => {
+    if (oldKey === undefined) delete process.env.GOOGLE_SERVICE_ACCOUNT_KEY;
+    else process.env.GOOGLE_SERVICE_ACCOUNT_KEY = oldKey;
+    if (oldSheet === undefined) delete process.env.WORKER_BOT_SOSMED_SHEET_ID;
+    else process.env.WORKER_BOT_SOSMED_SHEET_ID = oldSheet;
+  });
+  const tab = assignmentSheet();
+  const cells = tab.rows[0].cells;
+  const writes: string[] = [];
+  t.mock.method(globalThis, 'fetch', async (input: string, init?: RequestInit) => {
+    const url = new URL(input);
+    if (url.hostname === 'oauth2.googleapis.com') return Response.json({ access_token: 'mock', expires_in: 3600 });
+    const range = decodeURIComponent(url.pathname.split('/values/')[1]);
+    if (init?.method === 'PUT') {
+      const [[value]] = JSON.parse(String(init.body)).values;
+      writes.push(range);
+      cells[range.endsWith('H2') ? 7 : 1] = value;
+      return Response.json({ updatedData: { values: [[value]] } });
+    }
+    return Response.json({ values: range.endsWith('A1:Z') ? [tab.headers, cells] : [cells] });
+  });
+  await writePrivateAssignment(assignmentOrder, [assignmentOrder], 'worker_id', 'Bunga');
+  await writePrivateAssignment(assignmentOrder, [assignmentOrder], 'work_order', 'MDK601');
+  assert.deepEqual(writes, ["'KELOLADATA'!H2", "'KELOLADATA'!B2"]);
+  await assert.rejects(writePrivateAssignment(assignmentOrder, [assignmentOrder], 'work_order', 'OTHER'), /sudah terisi/);
+  assert.equal(writes.length, 2);
+});
 
 test('private sheet sync keeps repeat orders separate and can run twice', async () => {
   const target = 'https://www.instagram.com/p/example/';

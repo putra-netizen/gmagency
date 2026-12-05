@@ -131,7 +131,8 @@ export interface ExistingOrderRecord extends ShopeeOrder {
 
 export interface ImportStorageAdapter {
   hasSecretKey(): boolean;
-  fetchExistingOrders(minWibDate?: string): Promise<ExistingOrderRecord[]>;
+  fetchExistingOrders(minWibDate?: string, maxWibDate?: string): Promise<ExistingOrderRecord[]>;
+  fetchExistingOrder?(id: string): Promise<ExistingOrderRecord | null>;
   fetchPaymentStatuses(orderIds: string[]): Promise<Record<string, string>>;
   insertShopeeOrder(order: Record<string, any>): Promise<{ error: string | null; duplicate?: boolean }>;
   deleteShopeeOrder(id: string): Promise<{ error: string | null }>;
@@ -241,22 +242,32 @@ export function createSupabaseImportAdapter(): ImportStorageAdapter {
   const readClient: SupabaseClient = adminClient || createClient(url, anonKey, {
     auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
   });
+  const orderColumns = 'id,order_type,store_name,buyer_name,service_type,quantity,target_link,notes,formatted_text,worker_id,work_order,status,created_by,created_at';
 
   return {
     hasSecretKey: () => Boolean(adminClient),
 
-    async fetchExistingOrders(minWibDate?: string): Promise<ExistingOrderRecord[]> {
+    async fetchExistingOrder(id) {
+      const { data, error } = await readClient.from('shopee_orders').select(orderColumns).eq('id', id).maybeSingle();
+      if (error) throw new Error('Gagal membaca pesanan dari Supabase: ' + error.message);
+      return data as ExistingOrderRecord | null;
+    },
+
+    async fetchExistingOrders(minWibDate?: string, maxWibDate?: string): Promise<ExistingOrderRecord[]> {
       const allRows: ExistingOrderRecord[] = [];
       const pageSize = 1000;
       for (let from = 0; from < 50000; from += pageSize) {
         let query = readClient
           .from('shopee_orders')
-          .select('id,order_type,store_name,buyer_name,service_type,quantity,target_link,notes,formatted_text,worker_id,work_order,status,created_by,created_at')
+          .select(orderColumns)
           .order('created_at', { ascending: false })
           .order('id', { ascending: true })
           .range(from, from + pageSize - 1);
         if (minWibDate && /^\d{4}-\d{2}-\d{2}$/.test(minWibDate)) {
           query = query.gte('created_at', minWibDate + 'T00:00:00+07:00');
+        }
+        if (maxWibDate && /^\d{4}-\d{2}-\d{2}$/.test(maxWibDate)) {
+          query = query.lte('created_at', maxWibDate + 'T23:59:59.999999+07:00');
         }
         const { data, error } = await query;
         if (error) {
@@ -1324,7 +1335,7 @@ export function buildFormattedShopeeText(row: {
   return `Nama St : ${row.storeName || '-'}\nNama Cust : ${row.buyerName || '-'}\nJenis Jasa : ${row.serviceType || '-'}\nSlot : ${row.quantity || 1}\nLink Target : \n${row.targetLink || '-'}\n\nAlasan : ${row.notes || '-'}`;
 }
 
-function normalizeName(s: string | null | undefined): string {
+export function normalizeName(s: string | null | undefined): string {
   return (s || '').trim().toLowerCase().replace(/[^a-z0-9]+/g, '');
 }
 
@@ -2046,7 +2057,7 @@ export const DEFAULT_AUTO_CREATE_FROM_WIB = '2026-12-01';
 export function cleanWorkerValue(raw: string | null | undefined): string {
   const s = String(raw || '').trim();
   const low = s.toLowerCase();
-  if (!s || s === '-' || low === 'null' || low === 'undefined' || low === 'n/a' || low === 'menunggu take') {
+  if (!s || /^[-–—]+$/.test(s) || low === 'null' || low === 'none' || low === 'undefined' || low === 'n/a' || low === 'menunggu take') {
     return '';
   }
   return s;
@@ -2104,6 +2115,8 @@ export interface WorkerSyncParams {
   dryRun?: boolean;
   prebuiltTabs?: ParsedSheetTabResult[];
   strictSheetRows?: boolean;
+  reflectSheetWorkers?: boolean;
+  changedAssignmentRows?: ReadonlyMap<string, { worker: boolean; number: boolean }>;
 }
 
 export interface WorkerSyncMatchedItem {
@@ -2398,6 +2411,18 @@ export async function syncWorkersFromBotSheets(
     normBuyer: normalizeName(order.buyer_name),
     normWorkOrder: (order.work_order || '').trim().toUpperCase(),
   }));
+  const strictKey = (type: string, date: string | null, qty: number, store: string, buyer: string, link: string) =>
+    JSON.stringify([type, date, qty, store, buyer, link]);
+  const strictOrders = new Map<string, typeof indexedOrders>();
+  if (params.strictSheetRows) {
+    for (const item of indexedOrders) {
+      const key = strictKey(item.order.order_type, item.wibDate, Number(item.order.quantity),
+        item.normStore, item.normBuyer, item.linkInfo.canonicalUrl);
+      const entries = strictOrders.get(key) || [];
+      entries.push(item);
+      strictOrders.set(key, entries);
+    }
+  }
 
   const usedOrderIds = new Set<string>();
   const seenExistingIds = new Set(existingOrders.map((o) => o.id));
@@ -2421,15 +2446,33 @@ export async function syncWorkersFromBotSheets(
     tabsRead.push(tab.tabName);
     const cols = detectColumns(tab.headers);
     const isSpamTab = tab.tabName.toUpperCase().includes('SPAM') || tab.tabName.toUpperCase().includes('WHATSAPP');
+    const readStrictQuantity = (value: string) =>
+      value.split('+').reduce((sum, part) => sum + (parseInt(part.replace(/[^\d]/g, ''), 10) || 0), 0);
+    const sheetIdentity = (cells: string[]) => strictKey(
+      isSpamTab ? 'SPAM_WA' : 'REPORT_ALL_SOSMED',
+      parseFlexibleWibDate(cells[cols.dateIdx]).wibDate,
+      readStrictQuantity(cells[cols.qtyIdx] || ''),
+      normalizeName(cells[cols.storeIdx]), normalizeName(cells[cols.buyerIdx]),
+      normalizeTargetLink(cells[cols.linkIdx] || '').canonicalUrl
+    );
+    const repeatedSheetKeys = new Map<string, number>();
+    if (params.strictSheetRows && params.reflectSheetWorkers) {
+      for (const row of tab.rows) {
+        const key = sheetIdentity(row.cells);
+        repeatedSheetKeys.set(key, (repeatedSheetKeys.get(key) || 0) + 1);
+      }
+    }
 
     for (const rawRow of tab.rows) {
+      const changedFields = params.changedAssignmentRows?.get(tab.tabName + ':' + rawRow.rowNumber);
+      if (params.changedAssignmentRows && !changedFields) continue;
       const cells = rawRow.cells;
       const getCell = (idx: number) => (idx >= 0 && idx < cells.length ? (cells[idx] || '').trim() : '');
 
       const storeName = getCell(cols.storeIdx);
       const buyerName = getCell(cols.buyerIdx);
       const targetLink = getCell(cols.linkIdx);
-      const sheetOrderNo = getCell(cols.noOrderIdx);
+      const sheetOrderNo = cleanWorkerValue(getCell(cols.noOrderIdx));
       const workerId = cleanWorkerValue(getCell(cols.workerIdx));
       const serviceType = getCell(cols.serviceIdx);
       const adminRaw = getCell(cols.adminIdx);
@@ -2450,7 +2493,7 @@ export async function syncWorkersFromBotSheets(
       const parsedDate = parseFlexibleWibDate(rawDateVal);
       const wibDate = parsedDate.wibDate;
 
-      if ((params.strictSheetRows && (!wibDate || !cleanWorkerValue(sheetOrderNo))) ||
+      if ((params.strictSheetRows && (!wibDate || (!cleanWorkerValue(sheetOrderNo) && !(params.reflectSheetWorkers && workerId)))) ||
           (minWibDate && wibDate && wibDate < minWibDate)) {
         filteredOutOldRows++;
         continue;
@@ -2458,7 +2501,7 @@ export async function syncWorkersFromBotSheets(
 
       const qtyRaw = getCell(cols.qtyIdx);
       const quantity = params.strictSheetRows
-        ? qtyRaw.split('+').reduce((sum, part) => sum + (parseInt(part.replace(/[^\d]/g, ''), 10) || 0), 0)
+        ? readStrictQuantity(qtyRaw)
         : parseInt(qtyRaw.replace(/[^\d]/g, ''), 10) || 1;
       const linkInfo = normalizeTargetLink(targetLink);
       const normSheetStore = normalizeName(storeName);
@@ -2474,14 +2517,17 @@ export async function syncWorkersFromBotSheets(
       sheetOccurrences.set(occurrenceKey, occurrence);
 
       const candidates: Array<{ ex: typeof indexedOrders[number]; score: number; reason: string }> = [];
-      for (const ex of indexedOrders) {
+      const identity = strictKey(sheetOrderType, wibDate, quantity, normSheetStore, normSheetBuyer, linkInfo.canonicalUrl);
+      const orderCandidates = params.strictSheetRows
+        ? strictOrders.get(identity) || []
+        : indexedOrders;
+      for (const ex of orderCandidates) {
         if (usedOrderIds.has(ex.order.id)) continue;
         if (params.strictSheetRows) {
           const knownNo = cleanWorkerValue(ex.order.work_order);
-          const sameNo = knownNo.toUpperCase() === sheetOrderNo.toUpperCase();
-          if (ex.order.order_type !== sheetOrderType || ex.wibDate !== wibDate ||
-              Number(ex.order.quantity) !== quantity || ex.normStore !== normSheetStore || ex.normBuyer !== normSheetBuyer ||
-              ex.linkInfo.canonicalUrl !== linkInfo.canonicalUrl || (knownNo ? !sameNo : !linkInfo.canonicalUrl)) continue;
+          const sameNo = Boolean(sheetOrderNo && knownNo.toUpperCase() === sheetOrderNo.toUpperCase());
+          if ((knownNo && sheetOrderNo && !sameNo && !changedFields?.number) ||
+              (!sameNo && !linkInfo.canonicalUrl)) continue;
           candidates.push({ ex, score: sameNo ? 2 : 1, reason: sameNo ? 'No Order dan baris spreadsheet cocok' : 'Tanggal WIB, target, toko, klien, dan jumlah cocok' });
           continue;
         }
@@ -2506,10 +2552,17 @@ export async function syncWorkersFromBotSheets(
       candidates.sort((a, b) => b.score - a.score);
 
       const tied = candidates.length > 1 && candidates[0].score === candidates[1].score;
+      if (params.strictSheetRows && params.reflectSheetWorkers &&
+          (tied || (candidates[0]?.score === 1 &&
+            ((repeatedSheetKeys.get(identity) || 0) > 1 || orderCandidates.length > 1)))) {
+        ambiguousCount++;
+        continue;
+      }
       if (candidates.length === 0 || (params.strictSheetRows && tied && candidates[0].score === 1)) {
         // Sheet-first order: write it to GM Web if eligible under autoCreateMissing & autoCreateMinWibDate!
         const eligibleForCreate =
           autoCreateMissing &&
+          (!params.strictSheetRows || Boolean(cleanWorkerValue(sheetOrderNo))) &&
           Boolean(storeName || sheetOrderNo) &&
           (!autoCreateMinWibDate || !wibDate || wibDate >= autoCreateMinWibDate);
 
@@ -2680,10 +2733,12 @@ export async function syncWorkersFromBotSheets(
       const prevWo = (winner.ex.order.work_order || '').trim();
       const patch: { worker_id?: string; work_order?: string } = {};
 
-      if (workerId && (params.strictSheetRows ? !prevWorker : workerId !== prevWorker)) {
+      if ((!changedFields || changedFields.worker) && workerId &&
+          (params.strictSheetRows && !params.reflectSheetWorkers ? !prevWorker : workerId !== prevWorker)) {
         patch.worker_id = workerId;
       }
-      if (sheetOrderNo && !cleanWorkerValue(prevWo)) {
+      if (sheetOrderNo && (!changedFields || changedFields.number) &&
+          (!cleanWorkerValue(prevWo) || (changedFields?.number && sheetOrderNo !== prevWo))) {
         patch.work_order = sheetOrderNo;
       }
 

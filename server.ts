@@ -27,7 +27,7 @@ import { INITIAL_PRODUCTS } from './src/data/initialProducts';
 import { Order, Product, PaymentStatus, MapsReview, ShopeeOrder } from './src/types';
 import { createClient } from '@supabase/supabase-js';
 import { loginHandler, meHandler, requireAuth, requireRole, saveAuthOverride, getSlotIndicatorName, AuthenticatedRequest } from './server/auth';
-import { hasPrivateWorkerSheets, readPrivateWorkerSheets } from './server/privateWorkerSheets';
+import { AssignmentField, changedAssignments, hasPrivateWorkerSheets, loadAssignmentSnapshot, readPrivateWorkerSheets, saveAssignmentSnapshot, snapshotAssignments, WorkerSheetConflict, writePrivateAssignment } from './server/privateWorkerSheets';
 import {
   createSupabaseImportAdapter,
   generateImportPreview,
@@ -38,6 +38,7 @@ import {
   isAllowedGoogleSheetUrl,
   isSosmedRow,
   parseFlexibleWibDate,
+  toWibDateString,
   cleanWorkerValue,
   normalizeAdminCreator,
   buildBotSheetDeterministicId,
@@ -686,6 +687,14 @@ const WORKER_AUTO_SYNC_INTERVAL_MS = 30000;
 let lastAutoWorkerSyncMs = 0;
 let lastWorkerChangesAt = 0;
 let autoWorkerSyncInFlight: ReturnType<typeof runAutoWorkerSync> | undefined;
+let lastSheetAssignments: ReturnType<typeof snapshotAssignments> | undefined;
+let workerSheetLock = Promise.resolve();
+
+function withWorkerSheetLock<T>(operation: () => Promise<T>): Promise<T> {
+  const next = workerSheetLock.then(operation);
+  workerSheetLock = next.then(() => undefined, () => undefined);
+  return next;
+}
 
 const serverCatalogSupabase = createClient(CATALOG_SUPABASE_URL, CATALOG_SUPABASE_ANON_KEY, {
   auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false }
@@ -2279,17 +2288,47 @@ async function runAutoWorkerSync(force: boolean, clientSheetUrl: string) {
   }
   lastAutoWorkerSyncMs = Date.now();
 
-  const result = await syncWorkersFromBotSheets(createSupabaseImportAdapter(), {
+  const adapter = createSupabaseImportAdapter();
+  const privateTabs = usePrivateSheets ? await readPrivateWorkerSheets() : undefined;
+  const currentAssignments = privateTabs ? snapshotAssignments(privateTabs) : undefined;
+  if (currentAssignments && !lastSheetAssignments) lastSheetAssignments = await loadAssignmentSnapshot();
+  const changes = currentAssignments && lastSheetAssignments
+    ? changedAssignments(lastSheetAssignments, currentAssignments)
+    : undefined;
+  const changedResult = changes?.size ? await syncWorkersFromBotSheets(adapter, {
+    sourceType: 'sheet_url',
+    prebuiltTabs: privateTabs,
+    strictSheetRows: true,
+    reflectSheetWorkers: true,
+    changedAssignmentRows: changes,
+    autoCreateMissing: false,
+    dryRun: false,
+  }) : undefined;
+  const recentResult = await syncWorkersFromBotSheets(adapter, {
     sourceType: 'sheet_url',
     sheetUrl: effectiveSheetUrl,
     tabName: 'BOT_BOTH',
-    prebuiltTabs: usePrivateSheets ? await readPrivateWorkerSheets() : undefined,
+    prebuiltTabs: privateTabs,
     strictSheetRows: usePrivateSheets,
     minWibDate: usePrivateSheets ? (process.env.WORKER_BOT_SYNC_FROM_WIB || DEFAULT_AUTO_CREATE_FROM_WIB) : cfg.minWibDate || '',
     autoCreateMissing: cfg.autoCreateMissing !== false,
     autoCreateMinWibDate: cfg.autoCreateMinWibDate || DEFAULT_AUTO_CREATE_FROM_WIB,
     dryRun: false,
   });
+  const result = changedResult ? {
+    ...recentResult,
+    success: recentResult.success && changedResult.success,
+    failedCount: recentResult.failedCount + changedResult.failedCount,
+    matchedCount: recentResult.matchedCount + changedResult.matchedCount,
+    updatedWorkersCount: recentResult.updatedWorkersCount + changedResult.updatedWorkersCount,
+    updatedWorkOrdersCount: recentResult.updatedWorkOrdersCount + changedResult.updatedWorkOrdersCount,
+    matchedItems: [...recentResult.matchedItems, ...changedResult.matchedItems],
+  } : recentResult;
+  if (result.success && currentAssignments &&
+      JSON.stringify([...currentAssignments]) !== JSON.stringify([...(lastSheetAssignments || [])])) {
+    await saveAssignmentSnapshot(currentAssignments);
+    lastSheetAssignments = currentAssignments;
+  }
 
   if (result.updatedWorkersCount || result.updatedWorkOrdersCount || result.createdOrdersCount) {
     lastWorkerChangesAt = Math.max(Date.now(), lastWorkerChangesAt + 1);
@@ -2317,12 +2356,72 @@ async function runAutoWorkerSync(force: boolean, clientSheetUrl: string) {
 
 function getWorkerAutoSync(force = false, clientSheetUrl = '') {
   if (!autoWorkerSyncInFlight) {
-    autoWorkerSyncInFlight = runAutoWorkerSync(force, clientSheetUrl).finally(() => {
+    autoWorkerSyncInFlight = withWorkerSheetLock(() => runAutoWorkerSync(force, clientSheetUrl)).finally(() => {
       autoWorkerSyncInFlight = undefined;
     });
   }
   return autoWorkerSyncInFlight;
 }
+
+app.patch('/api/shopee_orders/:id/sheet-assignment', requireRole('admin', 'adminshp'), async (req: AuthenticatedRequest, res) => {
+  const id = req.params.id;
+  const { field, value, previous } = req.body || {};
+  if (!/^[\w-]{1,128}$/.test(id) || (field !== 'worker_id' && field !== 'work_order') ||
+      typeof value !== 'string' || !cleanWorkerValue(value) || value.trim().length > 100 ||
+      /[\r\n\u0000-\u001f]/.test(value) || typeof previous !== 'string') {
+    return res.status(400).json({ error: 'Isian Worker atau No Order tidak valid.' });
+  }
+  try {
+    const result = await withWorkerSheetLock(async () => {
+      const adapter = createSupabaseImportAdapter();
+      if (!adapter.hasSecretKey() || !adapter.fetchExistingOrder || !adapter.updateShopeeOrderWorker || !hasPrivateWorkerSheets()) {
+        return { http: 503, error: 'Akses penyimpanan spreadsheet belum dikonfigurasi.' };
+      }
+      const order = await adapter.fetchExistingOrder(id);
+      if (!order || order.created_by === '__DELETED__') return { http: 404, error: 'Pesanan tidak ditemukan.' };
+      if (req.user?.role === 'adminshp' && order.created_by &&
+          getSlotIndicatorName(order.created_by) !== getSlotIndicatorName(req.user.inputer || req.user.slot || req.user.username)) {
+        return { http: 403, error: 'Pesanan ini hanya bisa diedit oleh admin yang menginput.' };
+      }
+      const assignment = field as AssignmentField;
+      const nextValue = value.trim();
+      if (cleanWorkerValue(order[assignment]) !== cleanWorkerValue(previous) &&
+          cleanWorkerValue(order[assignment]) !== nextValue) {
+        return { http: 409, error: 'Isian baru berubah. Muat ulang sebelum menyimpan.' };
+      }
+      const date = toWibDateString(order.created_at);
+      if (!date) return { http: 409, error: 'Tanggal pesanan tidak valid untuk pencocokan spreadsheet.' };
+      const sameDay = await adapter.fetchExistingOrders(date, date);
+      if (!lastSheetAssignments) lastSheetAssignments = await loadAssignmentSnapshot();
+      await writePrivateAssignment(order, sameDay, assignment, nextValue, lastSheetAssignments);
+      if (order[assignment] !== nextValue) {
+        const patch = { [assignment]: nextValue };
+        const { error } = await adapter.updateShopeeOrderWorker(id, patch, order);
+        if (error) {
+          lastAutoWorkerSyncMs = 0;
+          console.warn('Sheet assignment written; database sync pending:', error);
+          return { http: 409, error: 'Spreadsheet sudah tersimpan. GM Agency belum mengonfirmasi. Muat ulang.' };
+        }
+        const local = readDatabase();
+        const localOrder = local.shopee_orders?.find((item: ShopeeOrder) => item.id === id);
+        if (localOrder) {
+          Object.assign(localOrder, patch);
+          writeDatabase(local);
+        }
+        lastWorkerChangesAt = Math.max(Date.now(), lastWorkerChangesAt + 1);
+        clearServerSupabaseCache('shopee_orders');
+        clearServerSupabaseCache('shopee-orders');
+      }
+      return { http: 200, value: nextValue };
+    });
+    const { http, ...body } = result;
+    return res.status(http).json(body);
+  } catch (error) {
+    if (error instanceof WorkerSheetConflict) return res.status(409).json({ error: error.message });
+    console.warn('Manual worker sheet edit failed:', error instanceof Error ? error.message : 'unknown');
+    return res.status(502).json({ error: 'Spreadsheet belum mengonfirmasi perubahan. Coba lagi.' });
+  }
+});
 
 app.post('/api/shopee_orders/auto-sync-workers', requireRole('admin', 'adminshp'), async (req, res) => {
   try {
