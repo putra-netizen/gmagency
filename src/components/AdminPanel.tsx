@@ -1752,10 +1752,9 @@ export default function AdminPanel({ currentLang, onInstallApp, onSwitchToAdminS
 
   const todayKey = operationalDayKey(new Date());
   const operationalCards = useMemo(() => {
-    const done = (row: { status?: string }) => row.status === 'DONE';
-    const sosmedWa = countOperationalOrders(shopeeOrders, todayKey, done);
-    const review = countOperationalOrders(mapsReviews, todayKey, done);
-    const report = countOperationalOrders(reportMaps, todayKey, done);
+    const sosmedWa = countOperationalOrders(shopeeOrders, todayKey, row => row.status === 'DONE');
+    const review = countOperationalOrders(mapsReviews, todayKey, row => row.status === 'DONE');
+    const report = countOperationalOrders(reportMaps, todayKey, row => row.status === 'DONE');
     const web = countOperationalOrders(orders, todayKey, row => row.worker_status === 'done' || row.payment_status === 'PAID');
     const describe = ({ total, done }: typeof sosmedWa) =>
       `${done.toLocaleString('id-ID')} selesai (${total ? Math.round(done * 100 / total) : 0}%)`;
