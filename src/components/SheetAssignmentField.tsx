@@ -2,6 +2,8 @@ import React, { useState } from 'react';
 import { Check, Pencil, X } from 'lucide-react';
 import { dbSaveSheetAssignment } from '../lib/supabase';
 
+const workerOptions = ['branden', 'rehhh', 'Rembo|| GM', 'Dana', 'bunga', 'Romo'];
+
 interface Props {
   orderId: string;
   field: 'worker_id' | 'work_order';
@@ -20,10 +22,11 @@ export function SheetAssignmentField({ orderId, field, value, disabled, onSaved 
   const [original, setOriginal] = useState('');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
+  const canSave = Boolean(draft?.trim()) && (isNumber || workerOptions.includes(draft ?? ''));
 
   async function save(event: React.FormEvent) {
     event.preventDefault();
-    if (saving || !draft?.trim()) return;
+    if (saving || !draft || !canSave) return;
     setSaving(true);
     setError('');
     try {
@@ -41,10 +44,20 @@ export function SheetAssignmentField({ orderId, field, value, disabled, onSaved 
     return (
       <form onSubmit={save} className="space-y-1 text-left">
         <div className="flex items-center gap-1">
-          <input autoFocus aria-label={label} value={draft} onChange={e => setDraft(e.target.value)}
-            disabled={saving} maxLength={100} required
-            className="w-24 rounded border border-indigo-300 bg-white px-1.5 py-1 text-[10px] text-slate-900"/>
-          <button aria-label={`Simpan ${label}`} type="submit" disabled={saving} className="p-1 text-emerald-700">
+          {isNumber ? (
+            <input autoFocus aria-label={label} value={draft} onChange={e => setDraft(e.target.value)}
+              disabled={saving} maxLength={100} required
+              className="w-24 rounded border border-indigo-300 bg-white px-1.5 py-1 text-[10px] text-slate-900"/>
+          ) : (
+            <select autoFocus aria-label={label} value={draft} onChange={e => setDraft(e.target.value)}
+              disabled={saving} required
+              className="w-28 min-w-0 rounded border border-indigo-300 bg-white px-1.5 py-1 text-[10px] text-slate-900">
+              <option value="" disabled>Pilih worker</option>
+              {original && !workerOptions.includes(original) && <option value={original} disabled>{original}</option>}
+              {workerOptions.map(worker => <option key={worker} value={worker}>{worker}</option>)}
+            </select>
+          )}
+          <button aria-label={`Simpan ${label}`} type="submit" disabled={saving || !canSave} className="p-1 text-emerald-700 disabled:opacity-50">
             <Check className="h-3.5 w-3.5"/>
           </button>
           <button aria-label="Batal" type="button" disabled={saving} onClick={() => setDraft(null)} className="p-1 text-slate-500">
