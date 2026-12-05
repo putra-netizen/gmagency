@@ -1760,13 +1760,26 @@ export default function AdminPanel({ currentLang, onInstallApp, onSwitchToAdminS
       `${done.toLocaleString('id-ID')} selesai (${total ? Math.round(done * 100 / total) : 0}%)`;
     const total = sosmedWa.total + review.total + report.total;
     const completed = sosmedWa.done + review.done + report.done;
-    const cards = [
+    const cards: {
+      label: string;
+      icon: typeof CheckCircle2;
+      iconStyle: string;
+      amount: number;
+      daily: number;
+      description?: string;
+      completed?: { total: number; daily: number };
+    }[] = [
       { label: 'Report Sosmed & Spam WA', icon: MessageSquare, iconStyle: 'bg-blue-50 text-blue-700 dark:bg-blue-950/40 dark:text-blue-300', amount: sosmedWa.total, daily: sosmedWa.newToday, description: describe(sosmedWa) },
       { label: 'Review Orders', icon: Star, iconStyle: 'bg-purple-50 text-purple-700 dark:bg-purple-950/40 dark:text-purple-300', amount: review.total, daily: review.newToday, description: describe(review) },
       { label: 'Report Orders', icon: ShieldAlert, iconStyle: 'bg-indigo-50 text-indigo-700 dark:bg-indigo-950/40 dark:text-indigo-300', amount: report.total, daily: report.newToday, description: describe(report) },
-      { label: 'Completed', icon: CheckCircle2, iconStyle: 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300', amount: completed,
-        daily: sosmedWa.doneToday + review.doneToday + report.doneToday,
-        description: `${total ? Math.round(completed * 100 / total) : 0}% selesai · Sosmed, WA, Report & Review` },
+      {
+        label: 'All Pesanan',
+        icon: CheckCircle2,
+        iconStyle: 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300',
+        amount: total,
+        daily: sosmedWa.newToday + review.newToday + report.newToday,
+        completed: { total: completed, daily: sosmedWa.doneToday + review.doneToday + report.doneToday },
+      },
     ];
     if (web.total > 0) {
       cards.push({ label: 'Web Orders', icon: Globe, iconStyle: 'bg-sky-50 text-sky-700 dark:bg-sky-950/40 dark:text-sky-300', amount: web.total, daily: web.newToday, description: describe(web) });
@@ -2130,19 +2143,37 @@ export default function AdminPanel({ currentLang, onInstallApp, onSwitchToAdminS
                 Kinerja Operasional Dashboard
               </h2>
               <div className={`grid gap-3 sm:grid-cols-2 sm:gap-4 ${operationalCards.length === 5 ? 'xl:grid-cols-5' : 'xl:grid-cols-4'}`}>
-                {operationalCards.map(({ label, icon: Icon, iconStyle, amount, daily, description }) => (
+                {operationalCards.map(({ label, icon: Icon, iconStyle, amount, daily, description, completed }) => (
                   <section key={label} className="flex min-w-0 flex-col rounded-2xl border border-slate-100 bg-slate-50/60 p-4 shadow-xs dark:border-slate-800/80 dark:bg-slate-800/40 sm:p-5">
                     <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
                       <div className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-xl ${iconStyle}`}>
                         <Icon className="h-4 w-4" />
                       </div>
-                      <span className="whitespace-nowrap rounded-full bg-emerald-50 px-2 py-1 text-[10px] font-bold tabular-nums text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300">
-                        +{daily.toLocaleString('id-ID')} hari ini
-                      </span>
+                      {completed ? (
+                        <div className="flex flex-wrap gap-1">
+                          <span title="Pesanan baru hari ini" className="whitespace-nowrap rounded-full bg-blue-50 px-2 py-1 text-[10px] font-bold tabular-nums text-blue-700 dark:bg-blue-950/50 dark:text-blue-300">
+                            +{daily.toLocaleString('id-ID')}<span className="sr-only"> pesanan baru hari ini</span>
+                          </span>
+                          <span title="Pesanan sukses hari ini" className="whitespace-nowrap rounded-full bg-emerald-50 px-2 py-1 text-[10px] font-bold tabular-nums text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300">
+                            +{completed.daily.toLocaleString('id-ID')}<span className="sr-only"> pesanan sukses hari ini</span>
+                          </span>
+                        </div>
+                      ) : (
+                        <span className="whitespace-nowrap rounded-full bg-emerald-50 px-2 py-1 text-[10px] font-bold tabular-nums text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300">
+                          +{daily.toLocaleString('id-ID')} hari ini
+                        </span>
+                      )}
                     </div>
-                    <div className="text-2xl font-black tabular-nums text-slate-900 dark:text-slate-100 sm:text-3xl">{amount.toLocaleString('id-ID')}</div>
+                    <div className="flex flex-wrap items-baseline gap-x-1.5 text-2xl font-black tabular-nums text-slate-900 dark:text-slate-100 sm:text-3xl">
+                      <span>{amount.toLocaleString('id-ID')}</span>
+                      {completed && (
+                        <span className="whitespace-nowrap text-lg text-slate-600 dark:text-slate-300">
+                          / {completed.total.toLocaleString('id-ID')} <span className="text-[10px] font-semibold">(completed)</span>
+                        </span>
+                      )}
+                    </div>
                     <h3 className="mt-1 text-xs font-bold leading-snug text-slate-700 dark:text-slate-300">{label}</h3>
-                    <p className="mt-1 text-[11px] font-medium leading-snug text-slate-500 dark:text-slate-400">{description}</p>
+                    {description && <p className="mt-1 text-[11px] font-medium leading-snug text-slate-500 dark:text-slate-400">{description}</p>}
                   </section>
                 ))}
               </div>
