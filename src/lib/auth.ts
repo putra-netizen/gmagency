@@ -173,6 +173,7 @@ export async function resolveUserRole(user: any): Promise<AuthUser> {
   let slot: string | undefined = undefined;
   let username = (email.split('@')[0] || meta.username || 'user').toLowerCase();
   let name = meta.full_name || meta.name || username;
+  let hasRegisteredRole = false;
 
   try {
     const { data: roleRow } = await supabase
@@ -181,17 +182,18 @@ export async function resolveUserRole(user: any): Promise<AuthUser> {
       .eq('user_id', user.id)
       .maybeSingle();
 
-    if (roleRow) {
+    if (roleRow && ['admin', 'adminshp', 'finance', 'worker'].includes(roleRow.role)) {
       role = roleRow.role;
-      slot = roleRow.slot;
+      slot = role === 'admin' ? undefined : roleRow.slot;
       name = roleRow.display_name || name;
       username = roleRow.username || username;
+      hasRegisteredRole = true;
     }
   } catch {}
 
   // If slot or role is not fully specified, use comprehensive string pattern detection
   const searchStr = `${email} ${username} ${name} ${meta.role || ''} ${meta.slot || ''}`.toLowerCase();
-  if (!slot) {
+  if (!hasRegisteredRole && !slot) {
     if (searchStr.includes('adminshp1') || searchStr.includes('adminera') || searchStr.includes('era')) {
       slot = 'adminshp1';
       role = 'adminshp';
@@ -207,10 +209,12 @@ export async function resolveUserRole(user: any): Promise<AuthUser> {
     }
   }
 
-  if (searchStr.includes('admin') || searchStr.includes('owner') || searchStr.includes('gmowner')) {
-    if (!slot) role = 'admin';
-  } else if (searchStr.includes('finance')) {
-    role = 'finance';
+  if (!hasRegisteredRole) {
+    if (searchStr.includes('admin') || searchStr.includes('owner') || searchStr.includes('gmowner')) {
+      if (!slot) role = 'admin';
+    } else if (searchStr.includes('finance')) {
+      role = 'finance';
+    }
   }
 
   // Determine slot indicator name for order inputer
