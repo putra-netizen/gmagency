@@ -1,3 +1,4 @@
+import { SheetAssignmentField } from './SheetAssignmentField';
 /**
  * @license
  * SPDX-License-Identifier: Apache-2.0
@@ -1314,15 +1315,6 @@ export default function AdminPanel({ currentLang, onInstallApp, onSwitchToAdminS
 
   // Shopee Orders management handlers
 
-  const handleUpdateShopeeWorkOrder = async (id: string, workOrder: string) => {
-    try {
-      await dbUpdateShopeeOrder(id, { work_order: workOrder });
-      setShopeeOrders(prev => prev.map(o => o.id === id ? { ...o, work_order: workOrder } : o));
-    } catch (err) {
-      console.error(err);
-      toast.error('Gagal memperbarui work order Shopee');
-    }
-  };
 
   const handleUpdateShopeeStatus = async (id: string, status: 'PENDING' | 'PROGRESS' | 'READY' | 'SUDAH DIREKAP' | 'DONE') => {
     // 1. Pause auto sync to prevent immediate overwrite & lock
@@ -3141,13 +3133,8 @@ export default function AdminPanel({ currentLang, onInstallApp, onSwitchToAdminS
                               </span>
                               <label className="mt-1 block max-w-[10rem]">
                                 <span className="text-[9px] font-semibold text-slate-500">No Order</span>
-                                <DebouncedTextarea
-                                  rows={1}
-                                  value={order.work_order?.trim() && !/^[-–—]+$/.test(order.work_order.trim()) ? order.work_order : ''}
-                                  onSave={(val) => handleUpdateShopeeWorkOrder(order.id, val)}
-                                  placeholder="Belum tersinkron"
-                                  className="block w-full resize-none rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 text-[10px] font-semibold text-indigo-700 outline-none placeholder:text-slate-500 focus:border-indigo-500 disabled:cursor-not-allowed"
-                                />
+                                <SheetAssignmentField orderId={order.id} field="work_order" value={order.work_order}
+                                    onSaved={value => setShopeeOrders(previous => previous.map(item => item.id === order.id ? { ...item, work_order: value } : item))} />
                               </label>
                               {order.created_by && (
                                 <span className="text-[9px] text-orange-600 font-bold block mt-1 bg-orange-50 px-1.5 py-0.5 rounded border border-orange-100/50 w-fit">
@@ -3204,34 +3191,10 @@ export default function AdminPanel({ currentLang, onInstallApp, onSwitchToAdminS
                                 <span>{copiedShopeeId === order.id ? 'Tersalin!' : 'Salin Format'}</span>
                               </button>
                             </td>
-                            {/* Worker (Read-only from WA/Sosmed Bot Sheet) */}
+                            {/* Worker */}
                             <td className="px-3 py-3 text-center">
-                              {(() => {
-                                const cleanWorker = (order.worker_id || '').trim();
-                                const hasWorker = Boolean(
-                                  cleanWorker &&
-                                  cleanWorker !== '-' &&
-                                  cleanWorker.toLowerCase() !== 'null' &&
-                                  cleanWorker.toLowerCase() !== 'none'
-                                );
-                                return hasWorker ? (
-                                  <div className="inline-flex flex-col items-center gap-0.5">
-                                    <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-50 text-emerald-800 border border-emerald-200 text-[10px] font-black capitalize">
-                                      <CheckCircle2 className="h-3 w-3 text-emerald-600 shrink-0" />
-                                      <span className="truncate max-w-[90px]" title={cleanWorker}>{cleanWorker}</span>
-                                    </span>
-                                    <span className="text-[9px] text-slate-400 font-medium">Take WA / Sheet</span>
-                                  </div>
-                                ) : (
-                                  <div className="inline-flex flex-col items-center gap-0.5">
-                                    <span className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-amber-50 text-amber-700 border border-amber-200 text-[10px] font-bold">
-                                      <Clock className="h-3 w-3 text-amber-500 shrink-0" />
-                                      <span>Menunggu Take</span>
-                                    </span>
-                                    <span className="text-[9px] text-slate-400 font-medium">Auto dari Sheet</span>
-                                  </div>
-                                );
-                              })()}
+                              <SheetAssignmentField orderId={order.id} field="worker_id" value={order.worker_id}
+                                onSaved={value => setShopeeOrders(previous => previous.map(item => item.id === order.id ? { ...item, worker_id: value } : item))} />
                             </td>
 
                             {/* Actions */}

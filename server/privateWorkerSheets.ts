@@ -1,5 +1,10 @@
-import { sign } from 'node:crypto';
-import type { ParsedSheetTabResult } from './reportSosmedImport';
+import { createHash, sign } from 'node:crypto';
+import { createClient } from '@supabase/supabase-js';
+import {
+  cleanWorkerValue, detectColumns, getServerSupabaseConfig, normalizeName, normalizeTargetLink,
+  parseFlexibleWibDate, toWibDateString,
+} from './reportSosmedImport';
+import type { ExistingOrderRecord, ParsedSheetTabResult } from './reportSosmedImport';
 
 function sources() {
   return [
@@ -12,17 +17,17 @@ export function hasPrivateWorkerSheets() {
   return sources().length > 0 && Boolean(process.env.GOOGLE_SERVICE_ACCOUNT_KEY);
 }
 
-let cachedToken: { value: string; expiresAt: number } | undefined;
+let cachedToken: { value: string; expiresAt: number; write: boolean } | undefined;
 
-async function getToken() {
-  if (cachedToken && cachedToken.expiresAt > Date.now()) return cachedToken.value;
+async function getToken(write = false) {
+  if (cachedToken && cachedToken.expiresAt > Date.now() && (!write || cachedToken.write)) return cachedToken.value;
   const credentials = JSON.parse(process.env.GOOGLE_SERVICE_ACCOUNT_KEY || '{}');
   if (!credentials.client_email || !credentials.private_key) throw new Error('Service account Google Sheets belum lengkap.');
   const now = Math.floor(Date.now() / 1000);
   const unsigned = [
     { alg: 'RS256', typ: 'JWT' },
     { iss: credentials.client_email, aud: 'https://oauth2.googleapis.com/token',
-      scope: 'https://www.googleapis.com/auth/spreadsheets.readonly', iat: now, exp: now + 3600 },
+      scope: 'https://www.googleapis.com/auth/spreadsheets' + (write ? '' : '.readonly'), iat: now, exp: now + 3600 },
   ].map((value) => Buffer.from(JSON.stringify(value)).toString('base64url')).join('.');
   const signature = sign('RSA-SHA256', Buffer.from(unsigned), credentials.private_key.replace(/\\n/g, '\n')).toString('base64url');
   const response = await fetch('https://oauth2.googleapis.com/token', {
@@ -32,13 +37,14 @@ async function getToken() {
   });
   const data = await response.json();
   if (!response.ok || typeof data.access_token !== 'string') throw new Error('Autentikasi Google Sheets gagal.');
-  cachedToken = { value: data.access_token, expiresAt: Date.now() + (Number(data.expires_in || 3600) - 60) * 1000 };
+  cachedToken = { value: data.access_token, write, expiresAt: Date.now() + (Number(data.expires_in || 3600) - 60) * 1000 };
   return cachedToken.value;
 }
 
-export async function readPrivateWorkerSheets(): Promise<ParsedSheetTabResult[]> {
+export async function readPrivateWorkerSheets(orderType?: ExistingOrderRecord['order_type']): Promise<ParsedSheetTabResult[]> {
   const token = await getToken();
-  return Promise.all(sources().map(async ({ id, tabName }) => {
+  const selected = sources().filter(({ tabName }) => !orderType || tabName === sourceTab(orderType));
+  return Promise.all(selected.map(async ({ id, tabName }) => {
     if (!/^[\w-]+$/.test(id)) throw new Error('ID spreadsheet worker tidak valid.');
     const range = encodeURIComponent("'KELOLADATA'!A1:Z");
     const response = await fetch(`https://sheets.googleapis.com/v4/spreadsheets/${id}/values/${range}`, {
@@ -55,4 +61,142 @@ export async function readPrivateWorkerSheets(): Promise<ParsedSheetTabResult[]>
     headers[0] = 'Tanggal';
     return { tabName, headers, rows: rows.map((row, i) => ({ rowNumber: i + 2, cells: cells(row) })) };
   }));
+}
+
+function sourceTab(orderType: ExistingOrderRecord['order_type']) {
+  return orderType === 'SPAM_WA' ? 'JASA SPAM WHATSAPP' : 'REPORT ALL SOSMED';
+}
+
+export type AssignmentField = 'work_order' | 'worker_id';
+
+export class WorkerSheetConflict extends Error {}
+
+export function findAssignmentRow(tab: ParsedSheetTabResult, order: ExistingOrderRecord, orders: ExistingOrderRecord[]) {
+  const cols = detectColumns(tab.headers);
+  if (cols.noOrderIdx < 0 || cols.workerIdx < 0) throw new Error('Kolom No Order atau Worker tidak tersedia.');
+  const date = toWibDateString(order.created_at);
+  const target = normalizeTargetLink(order.target_link).canonicalUrl;
+  const store = normalizeName(order.store_name);
+  const buyer = normalizeName(order.buyer_name);
+  const currentNo = cleanWorkerValue(order.work_order).toUpperCase();
+  const candidates = tab.rows.filter(({ cells }) =>
+    date && parseFlexibleWibDate(cells[cols.dateIdx]).wibDate === date &&
+    normalizeName(cells[cols.storeIdx]) === store && normalizeName(cells[cols.buyerIdx]) === buyer &&
+    normalizeTargetLink(cells[cols.linkIdx] || '').canonicalUrl === target &&
+    (cells[cols.qtyIdx] || '').split('+').reduce((sum, part) => sum + (Number(part.replace(/[^\d]/g, '')) || 0), 0) === Number(order.quantity)
+  );
+  const identified = candidates.filter(({ cells }) =>
+    currentNo && cleanWorkerValue(cells[cols.noOrderIdx]).toUpperCase() === currentNo
+  );
+  const similarOrders = orders.filter(other => other.id !== order.id && other.created_by !== '__DELETED__' &&
+    other.order_type === order.order_type && toWibDateString(other.created_at) === date &&
+    normalizeName(other.store_name) === store && normalizeName(other.buyer_name) === buyer &&
+    Number(other.quantity) === Number(order.quantity) &&
+    normalizeTargetLink(other.target_link).canonicalUrl === target);
+  if (identified.length === 1 &&
+      !similarOrders.some(other => cleanWorkerValue(other.work_order).toUpperCase() === currentNo)) {
+    return { ...identified[0], cols };
+  }
+  if (!target || candidates.length !== 1 || similarOrders.length) {
+    throw new WorkerSheetConflict(candidates.length
+      ? 'Ada pesanan serupa. Baris spreadsheet belum bisa ditentukan dengan aman.'
+      : 'Baris pesanan belum ditemukan di spreadsheet.');
+  }
+  return { ...candidates[0], cols };
+}
+
+type AssignmentSnapshot = Map<string, { identity: string; worker: string; number: string }>;
+const baselineFile = 'worker/sheet-assignments-v1.json';
+const digest = (value: string) => value ? createHash('sha256').update(value).digest('hex') : '';
+
+function baselineStorage() {
+  const { url, secretKey } = getServerSupabaseConfig();
+  if (!secretKey) throw new Error('Penyimpanan sinkronisasi worker belum dikonfigurasi.');
+  return createClient(url, secretKey, { auth: { persistSession: false } }).storage.from('gm-agency-sync');
+}
+
+export async function loadAssignmentSnapshot(): Promise<AssignmentSnapshot> {
+  const { data, error } = await baselineStorage().download(baselineFile);
+  if (error) {
+    if (/not found|does not exist/i.test(error.message) && !/bucket/i.test(error.message)) return new Map();
+    throw new Error('Snapshot sinkronisasi worker gagal dibaca: ' + error.message);
+  }
+  return new Map(JSON.parse(await data.text()));
+}
+
+export async function saveAssignmentSnapshot(snapshot: AssignmentSnapshot) {
+  const { error } = await baselineStorage().upload(baselineFile, Buffer.from(JSON.stringify([...snapshot])), {
+    upsert: true, contentType: 'application/json', cacheControl: '0',
+  });
+  if (error) throw new Error('Snapshot sinkronisasi worker gagal disimpan: ' + error.message);
+}
+
+export function snapshotAssignments(tabs: ParsedSheetTabResult[]): AssignmentSnapshot {
+  const snapshot: AssignmentSnapshot = new Map();
+  for (const tab of tabs) {
+    const cols = detectColumns(tab.headers);
+    const identityColumns = [cols.dateIdx, cols.storeIdx, cols.buyerIdx, cols.linkIdx, cols.qtyIdx];
+    for (const { rowNumber, cells } of tab.rows) {
+      snapshot.set(tab.tabName + ':' + rowNumber, {
+        identity: digest(JSON.stringify(identityColumns.map(index => cells[index] || ''))),
+        worker: digest(cleanWorkerValue(cells[cols.workerIdx])),
+        number: digest(cleanWorkerValue(cells[cols.noOrderIdx])),
+      });
+    }
+  }
+  return snapshot;
+}
+
+export function changedAssignments(previous: AssignmentSnapshot, next: AssignmentSnapshot) {
+  const changes = new Map<string, { worker: boolean; number: boolean }>();
+  for (const [key, current] of next) {
+    const before = previous.get(key);
+    if (before?.identity === current.identity || (!before && previous.size > 0)) {
+      const worker = Boolean(current.worker && current.worker !== before?.worker);
+      const number = Boolean(current.number && current.number !== before?.number);
+      if (worker || number) changes.set(key, { worker, number });
+    }
+  }
+  return changes;
+}
+
+export async function writePrivateAssignment(
+  order: ExistingOrderRecord, orders: ExistingOrderRecord[], field: AssignmentField, value: string,
+  baseline?: AssignmentSnapshot,
+) {
+  const [tab] = await readPrivateWorkerSheets(order.order_type);
+  const source = sources().find(({ tabName }) => tabName === sourceTab(order.order_type));
+  if (!tab || !source) throw new Error('Spreadsheet bot belum dikonfigurasi.');
+  const { rowNumber, cells, cols } = findAssignmentRow(tab, order, orders);
+  const index = field === 'worker_id' ? cols.workerIdx : cols.noOrderIdx;
+  const oldValue = cleanWorkerValue(cells[index]);
+  const lastWorker = cleanWorkerValue(order.worker_id);
+  const recorded = baseline?.get(tab.tabName + ':' + rowNumber);
+  const latest = snapshotAssignments([{ ...tab, rows: [{ rowNumber, cells }] }]).get(tab.tabName + ':' + rowNumber);
+  const knownHistoricalWorker = lastWorker && recorded?.identity === latest?.identity && recorded?.worker === digest(oldValue);
+  if (oldValue === value) return;
+  if (oldValue && (field === 'work_order' || (oldValue.toLowerCase() !== lastWorker.toLowerCase() && !knownHistoricalWorker))) {
+    throw new WorkerSheetConflict(field === 'work_order'
+      ? 'No Order sudah terisi di spreadsheet. Muat ulang untuk melihat nomor tersebut.'
+      : 'Worker baru tercatat di spreadsheet. Muat ulang sebelum menggantinya.');
+  }
+  const token = await getToken(true);
+  const headers = { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' };
+  const base = `https://sheets.googleapis.com/v4/spreadsheets/${source.id}/values/`;
+  const rowRange = encodeURIComponent(`'KELOLADATA'!A${rowNumber}:Z${rowNumber}`);
+  const check = await fetch(base + rowRange, { headers, signal: AbortSignal.timeout(12000) });
+  if (!check.ok) throw new Error('Baris spreadsheet gagal dibaca ulang.');
+  const live = (await check.json()).values?.[0]?.map(String) || [];
+  const trackedColumns = [cols.dateIdx, cols.storeIdx, cols.buyerIdx, cols.linkIdx, cols.qtyIdx, cols.workerIdx, cols.noOrderIdx];
+  if (trackedColumns.some(column => (live[column] || '') !== (cells[column] || ''))) {
+    throw new WorkerSheetConflict('Baris spreadsheet baru berubah. Muat ulang sebelum menyimpan.');
+  }
+  const range = encodeURIComponent(`'KELOLADATA'!${String.fromCharCode(65 + index)}${rowNumber}`);
+  const response = await fetch(base + range + '?valueInputOption=RAW&includeValuesInResponse=true', {
+    method: 'PUT', headers, body: JSON.stringify({ values: [[value]] }), signal: AbortSignal.timeout(12000),
+  });
+  if (!response.ok) throw new Error(`Spreadsheet menolak penyimpanan (HTTP ${response.status}).`);
+  if ((await response.json()).updatedData?.values?.[0]?.[0] !== value) {
+    throw new Error('Spreadsheet belum mengonfirmasi perubahan.');
+  }
 }

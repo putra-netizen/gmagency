@@ -1653,6 +1653,23 @@ export async function dbCreateShopeeOrder(orderData: Partial<ShopeeOrder>): Prom
   return completeOrder;
 }
 
+export async function dbSaveSheetAssignment(
+  id: string, field: 'work_order' | 'worker_id', value: string, previous: string,
+): Promise<string> {
+  const response = await fetch(`/api/shopee_orders/${encodeURIComponent(id)}/sheet-assignment`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
+    body: JSON.stringify({ field, value, previous }),
+  });
+  const result = await response.json().catch(() => null);
+  if (!response.ok || typeof result?.value !== 'string') {
+    throw new Error(result?.error || 'Spreadsheet belum mengonfirmasi perubahan.');
+  }
+  clearSupabaseCache('shopee_orders');
+  clearSupabaseCache('shopee-orders');
+  return result.value;
+}
+
 export async function dbUpdateShopeeOrder(id: string, orderData: Partial<ShopeeOrder>): Promise<ShopeeOrder> {
   clearSupabaseCache('shopee_orders');
   clearSupabaseCache('shopee-orders');
