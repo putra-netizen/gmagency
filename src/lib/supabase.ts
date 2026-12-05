@@ -8,7 +8,7 @@
 import { createClient } from '@supabase/supabase-js';
 import { Product, Order, DashboardStats, ShopeeOrder, MapsReview, ReportMap, HeroStatsConfig } from '../types';
 import { INITIAL_PRODUCTS } from '../data/initialProducts';
-import { getAuthHeaders, resolveActiveInputerIdentity, getSlotIndicatorName } from './auth';
+import { getAuthHeaders, requestWithCurrentSession, resolveActiveInputerIdentity, getSlotIndicatorName } from './auth';
 import { getShopeeOrderFormattedText } from '../utils/formatHelpers';
 
 export { getShopeeOrderFormattedText };
@@ -1656,11 +1656,12 @@ export async function dbCreateShopeeOrder(orderData: Partial<ShopeeOrder>): Prom
 export async function dbSaveSheetAssignment(
   id: string, field: 'work_order' | 'worker_id', value: string, previous: string,
 ): Promise<string> {
-  const response = await fetch(`/api/shopee_orders/${encodeURIComponent(id)}/sheet-assignment`, {
+  const response = await requestWithCurrentSession(`/api/shopee_orders/${encodeURIComponent(id)}/sheet-assignment`, {
     method: 'PATCH',
-    headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
+    headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ field, value, previous }),
   });
+  if (response.status === 401) throw new Error('Sesi login berakhir. Masuk lagi untuk menyimpan.');
   const result = await response.json().catch(() => null);
   if (!response.ok || typeof result?.value !== 'string') {
     throw new Error(result?.error || 'Spreadsheet belum mengonfirmasi perubahan.');

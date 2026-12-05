@@ -17,7 +17,7 @@ import { Product, Language, Order } from './types';
 import { dbGetProducts, isSupabaseConfigured, dbIsSupabaseConnected, supabase } from './lib/supabase';
 import { TRANSLATIONS } from './lib/translations';
 import { initGlobalAutoSync } from './utils/autoSyncManager';
-import { getAuthUser, resolveUserRole, getViewAsShpSlot, setViewAsShpSlot } from './lib/auth';
+import { getAuthUser, resolveUserRole, getViewAsShpSlot, setViewAsShpSlot, updateStoredAccessToken } from './lib/auth';
 import { MessageSquare, Phone, MapPin, Mail, Clock, ShieldCheck, Heart, AlertCircle, Shield, Award, Sparkles, CheckCircle2, UserCheck, ArrowRight, Zap } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { RevealFadeUp, RevealScale, RevealStaggerContainer, RevealStaggerItem } from './components/RevealMotion';
@@ -66,23 +66,26 @@ export default function App() {
   const [isAdminSidebarOpen, setIsAdminSidebarOpen] = useState(false);
 
   useEffect(() => {
-    // 1. Initial check with official Supabase getSession
-    supabase.auth.getSession().then(async ({ data: { session } }) => {
+    let authRevision = 0;
+    let roleTimer: ReturnType<typeof setTimeout> | undefined;
+    const { data: { subscription } } = supabase.auth.onAuthStateChange((event, session) => {
       if (session?.user) {
-        const authUser = await resolveUserRole(session.user);
-        setAdminRole(authUser.role);
-      }
-    }).catch(console.error);
-
-    // 2. Official Supabase onAuthStateChange listener
-    const { data: { subscription } } = supabase.auth.onAuthStateChange(async (event, session) => {
-      if (session?.user) {
-        const authUser = await resolveUserRole(session.user);
-        setAdminRole(authUser.role);
-      } else if (event === 'SIGNED_OUT') {
+        updateStoredAccessToken(session.access_token);
+        if (event === 'TOKEN_REFRESHED') return;
+        const revision = ++authRevision;
+        clearTimeout(roleTimer);
+        // Role lookup may call Supabase, so wait until the auth event releases its lock.
+        roleTimer = setTimeout(() => {
+          void resolveUserRole(session.user).then(authUser => {
+            if (revision === authRevision) setAdminRole(authUser.role);
+          }).catch(console.error);
+        }, 0);
+      } else if (event === 'SIGNED_OUT' || event === 'INITIAL_SESSION') {
+        authRevision++;
+        clearTimeout(roleTimer);
         setAdminRole(null);
-        setViewAsShpSlot(null);
         setViewAsShpSlotState(null);
+        if (event === 'SIGNED_OUT') setViewAsShpSlot(null);
       }
     });
 
@@ -105,6 +108,8 @@ export default function App() {
     window.addEventListener('gm_auth_changed', handleAuthChange);
 
     return () => {
+      authRevision++;
+      clearTimeout(roleTimer);
       subscription.unsubscribe();
       window.removeEventListener('admin-auth-change', handleAuthChange);
       window.removeEventListener('adminshp-auth-change', handleAuthChange);

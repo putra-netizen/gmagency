@@ -24,7 +24,7 @@ import { logAdminShpAction } from '../utils/adminshpLogs';
 import { toast } from '../utils/toast';
 import { generateMapsReportPDF } from '../utils/pdfGenerator';
 import { ShopeeOrder, MapsReview, ReportMap } from '../types';
-import { loginWithBackend, clientLogout, getAuthUser, getAuthHeaders, getSlotIndicatorName, resolveActiveInputerIdentity, getViewAsShpSlot, setViewAsShpSlot } from '../lib/auth';
+import { loginWithBackend, clientLogout, getAuthUser, getAuthHeaders, getSlotIndicatorName, resolveActiveInputerIdentity, getViewAsShpSlot, setViewAsShpSlot, requestWithCurrentSession } from '../lib/auth';
 import { GM_LOGO_DATA_URI, GM_LOGO_LOCAL_512 } from '../utils/gmLogoAsset';
 import { MonthlyDateRangePicker, TimeFilterConfig, isWithinCustomTimeframe } from './MonthlyDateRangePicker';
 import { ModernFilterSelect } from './ModernFilterSelect';
@@ -720,9 +720,9 @@ export default function AdminShpPanel({ currentLang, onReturnToGmAdmin, viewAsSl
   const triggerBotWorkerAutoSync = async (force: boolean = false): Promise<boolean> => {
     try {
       const savedSheetUrl = localStorage.getItem('gm_worker_bot_sheet_url') || '';
-      const res = await fetch('/api/shopee_orders/auto-sync-workers', {
+      const res = await requestWithCurrentSession('/api/shopee_orders/auto-sync-workers', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
+        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ force, sheetUrl: savedSheetUrl }),
       });
       if (!res.ok) return false;

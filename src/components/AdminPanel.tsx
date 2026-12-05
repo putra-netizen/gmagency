@@ -31,7 +31,7 @@ import { WorkerSheetSyncModal } from './WorkerSheetSyncModal';
 import { parseAccountsList } from '../utils/csvExport';
 import { pauseAutoSyncFor } from '../utils/autoSyncManager';
 import { sanitizeUrl } from '../utils/security';
-import { loginWithBackend, clientLogout, getAuthHeaders, saveAuthSession, setViewAsShpSlot } from '../lib/auth';
+import { loginWithBackend, clientLogout, getAuthHeaders, saveAuthSession, setViewAsShpSlot, requestWithCurrentSession } from '../lib/auth';
 import { GM_LOGO_DATA_URI, GM_LOGO_LOCAL_512 } from '../utils/gmLogoAsset';
 import { 
   TrendingUp, ShoppingBag, DollarSign, Clock, CheckCircle2, 
@@ -1088,9 +1088,9 @@ export default function AdminPanel({ currentLang, onInstallApp, onSwitchToAdminS
   const triggerBotWorkerAutoSync = async (force: boolean = false): Promise<boolean> => {
     try {
       const savedSheetUrl = localStorage.getItem('gm_worker_bot_sheet_url') || '';
-      const res = await fetch('/api/shopee_orders/auto-sync-workers', {
+      const res = await requestWithCurrentSession('/api/shopee_orders/auto-sync-workers', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
+        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ force, sheetUrl: savedSheetUrl }),
       });
       if (!res.ok) return false;

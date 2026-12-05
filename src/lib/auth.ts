@@ -343,6 +343,36 @@ export function getAuthHeaders(): Record<string, string> {
   return {};
 }
 
+export function updateStoredAccessToken(token: string) {
+  try {
+    if (localStorage.getItem(TOKEN_KEY)) safeLocalStorageSetItem(TOKEN_KEY, token);
+    if (sessionStorage.getItem(TOKEN_KEY)) sessionStorage.setItem(TOKEN_KEY, token);
+  } catch {
+    // The live Supabase session remains available even when storage is restricted.
+  }
+}
+
+export async function requestWithCurrentSession(path: string, init: RequestInit): Promise<Response> {
+  const { data, error } = await supabase.auth.getSession();
+  if (error) throw new Error('Sesi login tidak bisa diperiksa. Coba masuk lagi.');
+  const session = data.session;
+  const token = session?.access_token;
+  if (!token) throw new Error('Sesi login berakhir. Masuk lagi untuk menyimpan.');
+
+  const send = (accessToken: string) => {
+    const headers = new Headers(init.headers);
+    headers.set('Authorization', 'Bearer ' + accessToken);
+    return fetch(path, { ...init, headers });
+  };
+  const response = await send(token);
+  if (response.status !== 401) return response;
+
+  const refreshed = await supabase.auth.refreshSession();
+  const newToken = refreshed.data.session?.access_token;
+  if (!newToken || newToken === token || refreshed.data.session?.user.id !== session?.user.id) return response;
+  return send(newToken);
+}
+
 export function saveAuthSession(token: string, user: AuthUser, rememberMe: boolean = true) {
   cachedAuthUser = user;
   try {
