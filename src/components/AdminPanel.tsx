@@ -4,7 +4,7 @@ import { SheetAssignmentField } from './SheetAssignmentField';
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { jsPDF } from 'jspdf';
 import { Product, Order, Language, PaymentStatus, DashboardStats, ShopeeOrder, MapsReview, ReportMap, HeroStatsConfig } from '../types';
 import { TRANSLATIONS } from '../lib/translations';
@@ -29,6 +29,7 @@ import { FinanceView } from './FinanceView';
 import { CsvImportModal } from './CsvImportModal';
 import { WorkerSheetSyncModal } from './WorkerSheetSyncModal';
 import { parseAccountsList } from '../utils/csvExport';
+import { countOperationalOrders, operationalDayKey } from '../utils/operationalOrderCounts';
 import { pauseAutoSyncFor } from '../utils/autoSyncManager';
 import { sanitizeUrl } from '../utils/security';
 import { loginWithBackend, clientLogout, getAuthHeaders, saveAuthSession, setViewAsShpSlot, requestWithCurrentSession } from '../lib/auth';
@@ -1749,11 +1750,30 @@ export default function AdminPanel({ currentLang, onInstallApp, onSwitchToAdminS
     }
   };
 
-  // Safe percentage calculator
-  const getCompletedPercentage = () => {
-    if (!stats || stats.totalOrders === 0) return 0;
-    return Math.round((stats.completedOrders / stats.totalOrders) * 100);
-  };
+  const todayKey = operationalDayKey(new Date());
+  const operationalCards = useMemo(() => {
+    const done = (row: { status?: string }) => row.status === 'DONE';
+    const sosmedWa = countOperationalOrders(shopeeOrders, todayKey, done);
+    const review = countOperationalOrders(mapsReviews, todayKey, done);
+    const report = countOperationalOrders(reportMaps, todayKey, done);
+    const web = countOperationalOrders(orders, todayKey, row => row.worker_status === 'done' || row.payment_status === 'PAID');
+    const describe = ({ total, done }: typeof sosmedWa) =>
+      `${done.toLocaleString('id-ID')} selesai (${total ? Math.round(done * 100 / total) : 0}%)`;
+    const total = sosmedWa.total + review.total + report.total;
+    const completed = sosmedWa.done + review.done + report.done;
+    const cards = [
+      { label: 'Report Sosmed & Spam WA', icon: MessageSquare, iconStyle: 'bg-blue-50 text-blue-700 dark:bg-blue-950/40 dark:text-blue-300', amount: sosmedWa.total, daily: sosmedWa.newToday, description: describe(sosmedWa) },
+      { label: 'Review Orders', icon: Star, iconStyle: 'bg-purple-50 text-purple-700 dark:bg-purple-950/40 dark:text-purple-300', amount: review.total, daily: review.newToday, description: describe(review) },
+      { label: 'Report Orders', icon: ShieldAlert, iconStyle: 'bg-indigo-50 text-indigo-700 dark:bg-indigo-950/40 dark:text-indigo-300', amount: report.total, daily: report.newToday, description: describe(report) },
+      { label: 'Completed', icon: CheckCircle2, iconStyle: 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300', amount: completed,
+        daily: sosmedWa.doneToday + review.doneToday + report.doneToday,
+        description: `${total ? Math.round(completed * 100 / total) : 0}% selesai · Sosmed, WA, Report & Review` },
+    ];
+    if (web.total > 0) {
+      cards.push({ label: 'Web Orders', icon: Globe, iconStyle: 'bg-sky-50 text-sky-700 dark:bg-sky-950/40 dark:text-sky-300', amount: web.total, daily: web.newToday, description: describe(web) });
+    }
+    return cards;
+  }, [orders, shopeeOrders, mapsReviews, reportMaps, todayKey]);
 
   if (!isAuthenticated) {
     return (
@@ -2105,177 +2125,29 @@ export default function AdminPanel({ currentLang, onInstallApp, onSwitchToAdminS
               </div>
             </div>
 
-            {/* 1. KINERJA OPERASIONAL DASHBOARD CARD - Clean, Realtime, Per-Category Progress */}
-            {(() => {
-              // Calculate category-specific progress (DONE / TOTAL) based on status dropdown
-              const shopeeTotal = shopeeOrders.length;
-              const shopeeDone = shopeeOrders.filter(s => s.status === 'DONE').length;
-              const shopeePct = shopeeTotal > 0 ? Math.round((shopeeDone / shopeeTotal) * 100) : 0;
-
-              const reviewsTotal = mapsReviews.length;
-              const reviewsDone = mapsReviews.filter(r => r.status === 'DONE').length;
-              const reviewsPct = reviewsTotal > 0 ? Math.round((reviewsDone / reviewsTotal) * 100) : 0;
-
-              const reportsTotal = reportMaps.length;
-              const reportsDone = reportMaps.filter(r => r.status === 'DONE').length;
-              const reportsPct = reportsTotal > 0 ? Math.round((reportsDone / reportsTotal) * 100) : 0;
-
-              const webTotal = orders.length;
-              const webDone = orders.filter(o => o.worker_status === 'done' || o.payment_status === 'PAID').length;
-              const webPct = webTotal > 0 ? Math.round((webDone / webTotal) * 100) : 0;
-
-              const totalAll = shopeeTotal + reviewsTotal + reportsTotal + webTotal;
-              const totalDone = shopeeDone + reviewsDone + reportsDone + webDone;
-              const overallPct = totalAll > 0 ? Math.round((totalDone / totalAll) * 100) : 0;
-
-              const showWebCard = webTotal > 0;
-
-              return (
-                <div id="stats-operational-overview" className="bg-white dark:bg-slate-900 border border-slate-100 dark:border-slate-800 rounded-3xl p-4 sm:p-6 md:p-8 shadow-xs mb-6 sm:mb-8">
-                  <div className="flex flex-wrap items-center justify-between gap-4 mb-4 sm:mb-6">
-                    <div>
-                      <h2 className="text-xs font-black uppercase tracking-widest text-slate-400 dark:text-slate-500 flex items-center gap-2">
-                        <ChevronRight className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" strokeWidth={2.5} />
-                        Kinerja Operasional Dashboard
-                      </h2>
+            <div id="stats-operational-overview" className="mb-6 rounded-3xl border border-slate-100 bg-white p-4 shadow-xs dark:border-slate-800 dark:bg-slate-900 sm:mb-8 sm:p-6 md:p-8">
+              <h2 className="mb-4 flex items-center gap-2 text-xs font-black uppercase tracking-widest text-slate-500 dark:text-slate-400 sm:mb-6">
+                <ChevronRight className="h-3.5 w-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" strokeWidth={2.5} />
+                Kinerja Operasional Dashboard
+              </h2>
+              <div className={`grid gap-3 sm:grid-cols-2 sm:gap-4 ${operationalCards.length === 5 ? 'xl:grid-cols-5' : 'xl:grid-cols-4'}`}>
+                {operationalCards.map(({ label, icon: Icon, iconStyle, amount, daily, description }) => (
+                  <section key={label} className="flex min-w-0 flex-col rounded-2xl border border-slate-100 bg-slate-50/60 p-4 shadow-xs dark:border-slate-800/80 dark:bg-slate-800/40 sm:p-5">
+                    <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                      <div className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-xl ${iconStyle}`}>
+                        <Icon className="h-4 w-4" />
+                      </div>
+                      <span className="whitespace-nowrap rounded-full bg-emerald-50 px-2 py-1 text-[10px] font-bold tabular-nums text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300">
+                        +{daily.toLocaleString('id-ID')} hari ini
+                      </span>
                     </div>
-                  </div>
-                  
-                  <div className={`grid gap-3 sm:gap-4 ${showWebCard ? 'grid-cols-1 sm:grid-cols-2 lg:grid-cols-5' : 'grid-cols-1 sm:grid-cols-2 lg:grid-cols-4'}`}>
-                    {/* 1. Report Sosmed & Spam WA */}
-                    <div className="bg-slate-50/60 dark:bg-slate-800/40 border border-slate-100 dark:border-slate-800/80 rounded-2xl p-4 sm:p-5 shadow-xs hover:shadow-sm transition-all flex flex-col justify-between">
-                      <div className="flex items-center gap-2 sm:gap-2.5 mb-2.5">
-                        <div className="flex h-7 w-7 sm:h-8 sm:w-8 items-center justify-center rounded-xl bg-blue-50 dark:bg-blue-950/40 text-blue-600 dark:text-blue-400 shrink-0">
-                          <MessageSquare className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
-                        </div>
-                        <span className="text-[10px] sm:text-[11px] font-black text-slate-600 dark:text-slate-300 uppercase tracking-wider truncate">
-                          Report Sosmed & Spam WA
-                        </span>
-                      </div>
-                      <div>
-                        <div className="flex items-baseline gap-1.5">
-                          <span className="text-2xl sm:text-3xl font-black text-slate-900 dark:text-slate-100 font-sans">
-                            {shopeeTotal}
-                          </span>
-                          <span className="text-xs sm:text-sm font-bold text-slate-400 dark:text-slate-500">
-                            pesanan
-                          </span>
-                        </div>
-                        <div className="mt-1 flex items-center gap-1.5 text-[11px] font-bold text-emerald-600 dark:text-emerald-400">
-                          <span>{shopeeDone} selesai</span>
-                          <span className="text-slate-300 dark:text-slate-600 font-normal">({shopeePct}%)</span>
-                        </div>
-                      </div>
-                    </div>
-
-                    {/* 2. Review Orders */}
-                    <div className="bg-slate-50/60 dark:bg-slate-800/40 border border-slate-100 dark:border-slate-800/80 rounded-2xl p-4 sm:p-5 shadow-xs hover:shadow-sm transition-all flex flex-col justify-between">
-                      <div className="flex items-center gap-2 sm:gap-2.5 mb-2.5">
-                        <div className="flex h-7 w-7 sm:h-8 sm:w-8 items-center justify-center rounded-xl bg-purple-50 dark:bg-purple-950/40 text-purple-600 dark:text-purple-400 shrink-0">
-                          <Star className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
-                        </div>
-                        <span className="text-[10px] sm:text-[11px] font-black text-slate-600 dark:text-slate-300 uppercase tracking-wider truncate">
-                          Review Orders
-                        </span>
-                      </div>
-                      <div>
-                        <div className="flex items-baseline gap-1.5">
-                          <span className="text-2xl sm:text-3xl font-black text-slate-900 dark:text-slate-100 font-sans">
-                            {reviewsTotal}
-                          </span>
-                          <span className="text-xs sm:text-sm font-bold text-slate-400 dark:text-slate-500">
-                            pesanan
-                          </span>
-                        </div>
-                        <div className="mt-1 flex items-center gap-1.5 text-[11px] font-bold text-emerald-600 dark:text-emerald-400">
-                          <span>{reviewsDone} selesai</span>
-                          <span className="text-slate-300 dark:text-slate-600 font-normal">({reviewsPct}%)</span>
-                        </div>
-                      </div>
-                    </div>
-
-                    {/* 3. Report Orders */}
-                    <div className="bg-slate-50/60 dark:bg-slate-800/40 border border-slate-100 dark:border-slate-800/80 rounded-2xl p-4 sm:p-5 shadow-xs hover:shadow-sm transition-all flex flex-col justify-between">
-                      <div className="flex items-center gap-2 sm:gap-2.5 mb-2.5">
-                        <div className="flex h-7 w-7 sm:h-8 sm:w-8 items-center justify-center rounded-xl bg-indigo-50 dark:bg-indigo-950/40 text-indigo-700 dark:text-indigo-400 shrink-0">
-                          <ShieldAlert className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
-                        </div>
-                        <span className="text-[10px] sm:text-[11px] font-black text-slate-600 dark:text-slate-300 uppercase tracking-wider truncate">
-                          Report Orders
-                        </span>
-                      </div>
-                      <div>
-                        <div className="flex items-baseline gap-1.5">
-                          <span className="text-2xl sm:text-3xl font-black text-slate-900 dark:text-slate-100 font-sans">
-                            {reportsTotal}
-                          </span>
-                          <span className="text-xs sm:text-sm font-bold text-slate-400 dark:text-slate-500">
-                            pesanan
-                          </span>
-                        </div>
-                        <div className="mt-1 flex items-center gap-1.5 text-[11px] font-bold text-emerald-600 dark:text-emerald-400">
-                          <span>{reportsDone} selesai</span>
-                          <span className="text-slate-300 dark:text-slate-600 font-normal">({reportsPct}%)</span>
-                        </div>
-                      </div>
-                    </div>
-
-                    {/* Web Orders (if > 0) */}
-                    {showWebCard && (
-                      <div className="bg-slate-50/60 dark:bg-slate-800/40 border border-slate-100 dark:border-slate-800/80 rounded-2xl p-4 sm:p-5 shadow-xs hover:shadow-sm transition-all flex flex-col justify-between">
-                        <div className="flex items-center gap-2 sm:gap-2.5 mb-2.5">
-                          <div className="flex h-7 w-7 sm:h-8 sm:w-8 items-center justify-center rounded-xl bg-sky-50 dark:bg-sky-950/40 text-sky-600 dark:text-sky-400 shrink-0">
-                            <Globe className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
-                          </div>
-                          <span className="text-[10px] sm:text-[11px] font-black text-slate-600 dark:text-slate-300 uppercase tracking-wider truncate">
-                            Web Orders
-                          </span>
-                        </div>
-                        <div>
-                          <div className="flex items-baseline gap-1.5">
-                            <span className="text-2xl sm:text-3xl font-black text-slate-900 dark:text-slate-100 font-sans">
-                              {webTotal}
-                            </span>
-                            <span className="text-xs sm:text-sm font-bold text-slate-400 dark:text-slate-500">
-                              pesanan
-                            </span>
-                          </div>
-                          <div className="mt-1 flex items-center gap-1.5 text-[11px] font-bold text-emerald-600 dark:text-emerald-400">
-                            <span>{webDone} selesai</span>
-                            <span className="text-slate-300 dark:text-slate-600 font-normal">({webPct}%)</span>
-                          </div>
-                        </div>
-                      </div>
-                    )}
-
-                    {/* 4. COMPLETED (Green Card matching Tablet UI) */}
-                    <div className="bg-emerald-50/70 dark:bg-emerald-950/25 border border-emerald-200/80 dark:border-emerald-800/60 rounded-2xl p-4 sm:p-5 shadow-xs hover:shadow-sm transition-all flex flex-col justify-between">
-                      <div className="flex items-center gap-2 sm:gap-2.5 mb-2.5">
-                        <div className="flex h-7 w-7 sm:h-8 sm:w-8 items-center justify-center rounded-xl bg-emerald-100 dark:bg-emerald-900/50 text-emerald-700 dark:text-emerald-300 shrink-0">
-                          <CheckCircle2 className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
-                        </div>
-                        <span className="text-[10px] sm:text-[11px] font-black text-emerald-800 dark:text-emerald-300 uppercase tracking-wider truncate">
-                          COMPLETED
-                        </span>
-                      </div>
-                      <div>
-                        <div className="flex items-baseline gap-2">
-                          <span className="text-2xl sm:text-3xl font-black text-emerald-900 dark:text-emerald-100 font-sans">
-                            {totalDone}
-                          </span>
-                          <span className="text-sm sm:text-base font-bold text-emerald-700 dark:text-emerald-400">
-                            ({overallPct}%)
-                          </span>
-                        </div>
-                        <div className="mt-1 text-[11px] font-semibold text-emerald-700 dark:text-emerald-400">
-                          Khusus status "DONE"
-                        </div>
-                      </div>
-                    </div>
-                  </div>
-                </div>
-              );
-            })()}
+                    <div className="text-2xl font-black tabular-nums text-slate-900 dark:text-slate-100 sm:text-3xl">{amount.toLocaleString('id-ID')}</div>
+                    <h3 className="mt-1 text-xs font-bold leading-snug text-slate-700 dark:text-slate-300">{label}</h3>
+                    <p className="mt-1 text-[11px] font-medium leading-snug text-slate-500 dark:text-slate-400">{description}</p>
+                  </section>
+                ))}
+              </div>
+            </div>
 
             {/* Tab Navigations - Responsive Horizontal Scroll without Breaking Mobile View */}
             <div className="w-full overflow-x-auto no-scrollbar scrollbar-none border-b border-slate-200 dark:border-slate-800 mb-6 pb-0.5">
