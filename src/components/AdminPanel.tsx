@@ -1,3 +1,4 @@
+import { OrderRowActions } from './OrderRowActions';
 import { SheetAssignmentField } from './SheetAssignmentField';
 /**
  * @license
@@ -37,8 +38,8 @@ import { GM_LOGO_DATA_URI, GM_LOGO_LOCAL_512 } from '../utils/gmLogoAsset';
 import { 
   TrendingUp, ShoppingBag, DollarSign, Clock, CheckCircle2, 
   Plus, Edit, Trash2, Eye, EyeOff, Link2, Phone, Calendar, RefreshCw, 
-  Briefcase, Save, AlertCircle, AlertTriangle, FileText, Check, Database, X, Globe,
-  ExternalLink, Image as ImageIcon, Settings, ShoppingCart, Copy, ArrowLeft,
+  Briefcase, Save, AlertCircle, AlertTriangle, FileText, Database, X, Globe,
+  ExternalLink, Image as ImageIcon, Settings, ShoppingCart, ArrowLeft,
   Star, MapPin, Upload, Users, Key, ShieldAlert, Search, FileDown,
   FileSpreadsheet, Download, Menu, ChevronRight, ChevronLeft, Wallet,
   Filter, Activity, Layers, SlidersHorizontal, Tag, Lock, Mail, ShieldCheck,
@@ -2365,7 +2366,7 @@ export default function AdminPanel({ currentLang, onInstallApp, onSwitchToAdminS
                         <th className="px-4 py-3">Layanan</th>
                         <th className="px-4 py-3">Target Details</th>
                         <th className="px-4 py-3">Total Harga</th>
-                        <th className="px-4 py-3 text-center">Status / Aksi</th>
+                        <th className="px-4 py-3 text-center">Aksi</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100 text-xs text-slate-700">
@@ -2452,8 +2453,19 @@ export default function AdminPanel({ currentLang, onInstallApp, onSwitchToAdminS
                               </td>
 
                               {/* Payment status select & action */}
-                              <td className="px-4 py-3">
-                                <div className="flex flex-col gap-1.5 items-stretch">
+                              <td className="px-3 py-3">
+                                <OrderRowActions
+                                  copied={copiedOrderId === order.id}
+                                  onCopy={() => {
+                                    const target = order.target_link || order.target_spam_phone || '-';
+                                    const copypasta = `Layanan: ${order.product_name}\nNama Cust: ${order.buyer_name}\nNo WA: ${order.phone_number}\nTarget: ${target}\nJumlah: ${order.quantity}\nTotal Harga: ${formatRupiah(order.total_price)}\nCatatan: ${order.notes || '-'}`;
+                                    navigator.clipboard.writeText(copypasta);
+                                    setCopiedOrderId(order.id);
+                                    setTimeout(() => setCopiedOrderId(null), 2000);
+                                  }}
+                                  onEdit={() => handleOpenEditOrder(order)}
+                                  onDelete={() => handleDeleteOrder(order.id)}
+                                >
                                   <select
                                     value={order.payment_status}
                                     onChange={(e) => handleUpdateOrderStatus(order.id, e.target.value as PaymentStatus)}
@@ -2469,54 +2481,7 @@ export default function AdminPanel({ currentLang, onInstallApp, onSwitchToAdminS
                                     <option value="PAID">LUNAS</option>
                                     <option value="FAILED">BATAL</option>
                                   </select>
-
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      const target = order.target_link || order.target_spam_phone || '-';
-                                      const copypasta = `Layanan: ${order.product_name}\nNama Cust: ${order.buyer_name}\nNo WA: ${order.phone_number}\nTarget: ${target}\nJumlah: ${order.quantity}\nTotal Harga: ${formatRupiah(order.total_price)}\nCatatan: ${order.notes || '-'}`;
-                                      navigator.clipboard.writeText(copypasta);
-                                      setCopiedOrderId(order.id);
-                                      setTimeout(() => setCopiedOrderId(null), 2000);
-                                    }}
-                                    className={`w-full px-2 py-1.5 text-[9px] font-black rounded-lg border flex items-center justify-center gap-1 transition-all cursor-pointer ${
-                                      copiedOrderId === order.id
-                                        ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                                        : 'bg-blue-50 text-blue-700 border-blue-200 hover:bg-blue-100'
-                                    }`}
-                                    title="Salin Format"
-                                  >
-                                    {copiedOrderId === order.id ? (
-                                      <>
-                                        <Check className="h-3 w-3 text-emerald-600" />
-                                        <span>Tersalin!</span>
-                                      </>
-                                    ) : (
-                                      <>
-                                        <Copy className="h-3 w-3 text-blue-600" />
-                                        <span>Salin Format</span>
-                                      </>
-                                    )}
-                                  </button>
-
-                                  <button
-                                    type="button"
-                                    onClick={() => handleDeleteOrder(order.id)}
-                                    className="block mx-auto text-slate-400 hover:text-red-600 p-1.5 rounded-lg hover:bg-red-50 transition-colors cursor-pointer"
-                                    title="Delete Order"
-                                  >
-                                    <Trash2 className="h-3.5 w-3.5" />
-                                  </button>
-
-                                  <button
-                                    type="button"
-                                    onClick={() => handleOpenEditOrder(order)}
-                                    className="block mx-auto text-slate-400 hover:text-blue-600 p-1.5 rounded-lg hover:bg-blue-50 transition-colors cursor-pointer"
-                                    title="Edit Order"
-                                  >
-                                    <Edit className="h-3.5 w-3.5" />
-                                  </button>
-                                </div>
+                                </OrderRowActions>
                               </td>
                             </tr>
                           ))
@@ -2622,7 +2587,7 @@ export default function AdminPanel({ currentLang, onInstallApp, onSwitchToAdminS
                         <th className="px-4 py-3">Pembeli & No WA</th>
                         <th className="px-4 py-3">Layanan</th>
                         <th className="px-4 py-3">Target Details</th>
-                        <th className="px-4 py-3 text-center">Status / Aksi</th>
+                        <th className="px-4 py-3 text-center">Aksi</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100 text-xs text-slate-700">
@@ -2715,73 +2680,35 @@ export default function AdminPanel({ currentLang, onInstallApp, onSwitchToAdminS
                                 </td>
 
                                 {/* Worker Assignment & Status Dropdown Stacked */}
-                                <td className="px-4 py-3 space-y-1">
-
-
-
-                                  {/* Worker status dropdown */}
-                                  <select
-                                    value={order.worker_status || 'unassigned'}
-                                    onChange={(e) => handleUpdateWorkerStatus(order.id, e.target.value as any)}
-                                    className={`w-full rounded-lg border px-2 py-1 text-[10px] font-bold outline-none cursor-pointer ${
-                                      isDone 
-                                        ? 'bg-emerald-50 text-emerald-700 border-emerald-200' 
-                                        : isTaken 
-                                        ? 'bg-amber-50 text-amber-700 border-amber-200' 
-                                        : 'bg-slate-50 text-slate-500 border-slate-200'
-                                    }`}
-                                  >
-                                    <option value="unassigned">Antrean</option>
-                                    <option value="taken">Diproses</option>
-                                    <option value="done">Selesai</option>
-                                  </select>
-
-                                  <button
-                                    type="button"
-                                    onClick={() => {
+                                <td className="px-3 py-3">
+                                  <OrderRowActions
+                                    copied={copiedOrderId === order.id}
+                                    onCopy={() => {
                                       const target = order.target_link || order.target_spam_phone || '-';
                                       const copypasta = `Layanan: ${order.product_name}\nNama Cust: ${order.buyer_name}\nNo WA: ${order.phone_number}\nTarget: ${target}\nJumlah: ${order.quantity}\nTotal Harga: ${formatRupiah(order.total_price)}\nCatatan: ${order.notes || '-'}`;
                                       navigator.clipboard.writeText(copypasta);
                                       setCopiedOrderId(order.id);
                                       setTimeout(() => setCopiedOrderId(null), 2000);
                                     }}
-                                    className={`w-full mt-1.5 px-2 py-1.5 text-[9px] font-black rounded-lg border flex items-center justify-center gap-1 transition-all cursor-pointer ${
-                                      copiedOrderId === order.id
-                                        ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                                        : 'bg-blue-50 text-blue-700 border-blue-200 hover:bg-blue-100'
-                                    }`}
-                                    title="Salin Format"
+                                    onEdit={() => handleOpenEditOrder(order)}
+                                    onDelete={() => handleDeleteOrder(order.id)}
                                   >
-                                    {copiedOrderId === order.id ? (
-                                      <>
-                                        <Check className="h-3 w-3 text-emerald-600" />
-                                        <span>Tersalin!</span>
-                                      </>
-                                    ) : (
-                                      <>
-                                        <Copy className="h-3 w-3 text-blue-600" />
-                                        <span>Salin Format</span>
-                                      </>
-                                    )}
-                                  </button>
-
-                                  <button
-                                    type="button"
-                                    onClick={() => handleDeleteOrder(order.id)}
-                                    className="block mx-auto mt-1.5 text-slate-400 hover:text-red-600 p-1.5 rounded-lg hover:bg-red-50 transition-colors cursor-pointer"
-                                    title="Delete Order"
-                                  >
-                                    <Trash2 className="h-3.5 w-3.5" />
-                                  </button>
-
-                                  <button
-                                    type="button"
-                                    onClick={() => handleOpenEditOrder(order)}
-                                    className="block mx-auto mt-1.5 text-slate-400 hover:text-blue-600 p-1.5 rounded-lg hover:bg-blue-50 transition-colors cursor-pointer"
-                                    title="Edit Order"
-                                  >
-                                    <Edit className="h-3.5 w-3.5" />
-                                  </button>
+                                    <select
+                                      value={order.worker_status || 'unassigned'}
+                                      onChange={(e) => handleUpdateWorkerStatus(order.id, e.target.value as any)}
+                                      className={`w-full rounded-lg border px-2 py-1 text-[10px] font-bold outline-none cursor-pointer ${
+                                        isDone
+                                          ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                          : isTaken
+                                          ? 'bg-amber-50 text-amber-700 border-amber-200'
+                                          : 'bg-slate-50 text-slate-500 border-slate-200'
+                                      }`}
+                                    >
+                                      <option value="unassigned">Antrean</option>
+                                      <option value="taken">Diproses</option>
+                                      <option value="done">Selesai</option>
+                                    </select>
+                                  </OrderRowActions>
                                 </td>
 
 
@@ -3089,7 +3016,16 @@ export default function AdminPanel({ currentLang, onInstallApp, onSwitchToAdminS
 
                             {/* Actions */}
                             <td className="px-3 py-3">
-                              <div className="flex flex-col gap-1.5 items-stretch">
+                              <OrderRowActions
+                                copied={copiedShopeeId === order.id}
+                                onCopy={() => {
+                                  navigator.clipboard.writeText(formatStr);
+                                  setCopiedShopeeId(order.id);
+                                  setTimeout(() => setCopiedShopeeId(null), 2000);
+                                }}
+                                onEdit={() => handleOpenEditShopee(order)}
+                                onDelete={() => handleDeleteShopeeOrder(order.id)}
+                              >
                                 <select
                                   value={order.status || 'PENDING'}
                                   onChange={(e) => handleUpdateShopeeStatus(order.id, e.target.value as any)}
@@ -3111,55 +3047,7 @@ export default function AdminPanel({ currentLang, onInstallApp, onSwitchToAdminS
                                   <option value="SUDAH DIREKAP">SUDAH DIREKAP</option>
                                   <option value="DONE">DONE</option>
                                 </select>
-
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    navigator.clipboard.writeText(formatStr);
-                                    setCopiedShopeeId(order.id);
-                                    setTimeout(() => setCopiedShopeeId(null), 2000);
-                                  }}
-                                  className={`w-full px-2 py-1.5 text-[9px] font-black rounded-lg border flex items-center justify-center gap-1 transition-all cursor-pointer ${
-                                    copiedShopeeId === order.id
-                                      ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                                      : 'bg-blue-50 text-blue-700 border-blue-200 hover:bg-blue-100'
-                                  }`}
-                                  title="Salin Format"
-                                >
-                                  {copiedShopeeId === order.id ? (
-                                    <>
-                                      <Check className="h-3 w-3 text-emerald-600" />
-                                      <span>Tersalin!</span>
-                                    </>
-                                  ) : (
-                                    <>
-                                      <Copy className="h-3 w-3 text-blue-600" />
-                                      <span>Salin Format</span>
-                                    </>
-                                  )}
-                                </button>
-
-                                <div className="grid grid-cols-2 gap-1.5">
-                                  <button
-                                    type="button"
-                                    onClick={() => handleOpenEditShopee(order)}
-                                    className="inline-flex items-center justify-center gap-1 text-[10px] font-bold text-blue-600 hover:text-blue-800 hover:bg-blue-50 py-1 rounded-lg transition-colors cursor-pointer border border-dashed border-blue-200 font-sans"
-                                    title="Edit Order"
-                                  >
-                                    <Edit className="h-3 w-3" />
-                                    <span>Edit</span>
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() => handleDeleteShopeeOrder(order.id)}
-                                    className="inline-flex items-center justify-center gap-1 text-[10px] font-bold text-red-600 hover:bg-red-50 py-1 rounded-lg transition-colors cursor-pointer border border-dashed border-red-200 font-sans"
-                                    title="Hapus Order"
-                                  >
-                                    <Trash2 className="h-3 w-3" />
-                                    <span>Hapus</span>
-                                  </button>
-                                </div>
-                              </div>
+                              </OrderRowActions>
                             </td>
                           </tr>
                         );
@@ -3341,7 +3229,7 @@ export default function AdminPanel({ currentLang, onInstallApp, onSwitchToAdminS
                         <th className="px-4 py-3">Input Progres Akun</th>
                         <th className="px-4 py-3">Clue</th>
                         <th className="px-4 py-3">Link Bukti</th>
-                        <th className="px-4 py-3 text-center">Status / Aksi</th>
+                        <th className="px-4 py-3 text-center">Aksi</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100 text-xs text-slate-700">
@@ -3587,74 +3475,40 @@ export default function AdminPanel({ currentLang, onInstallApp, onSwitchToAdminS
                             </td>
 
                             {/* Status dropdown */}
-                            <td className="px-4 py-3 text-center">
-                              <select
-                                value={review.status || 'PENDING'}
-                                onChange={(e) => handleUpdateMapsStatus(review.id, e.target.value as any)}
-                                className={`rounded-lg border px-2 py-1 text-[10px] font-bold outline-none cursor-pointer w-full ${
-                                  review.status === 'DONE'
-                                    ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                                    : review.status === 'PROGRESS'
-                                    ? 'bg-orange-50 text-orange-700 border-orange-200'
-                                    : review.status === 'READY'
-                                    ? 'bg-white text-slate-700 border-slate-300'
-                                    : review.status === 'SUDAH DIREKAP'
-                                    ? 'bg-purple-50 text-purple-700 border-purple-200'
-                                    : 'bg-sky-50 text-sky-700 border-sky-200'
-                                }`}
-                              >
-                                <option value="PENDING">PENDING</option>
-                                <option value="PROGRESS">PROGRESS</option>
-                                <option value="READY">READY</option>
-                                <option value="SUDAH DIREKAP">SUDAH DIREKAP</option>
-                                <option value="DONE">DONE</option>
-                              </select>
-
-                              <button
-                                type="button"
-                                onClick={() => {
+                            <td className="px-3 py-3">
+                              <OrderRowActions
+                                copied={copiedReviewId === review.id}
+                                onCopy={() => {
                                   const copypasta = `Link: ${review.maps_link}\nNama cust: ${review.client_name}\nNama st: ${review.store_name || '-'}\nclue: ${review.notes || '-'}`;
                                   navigator.clipboard.writeText(copypasta);
                                   setCopiedReviewId(review.id);
                                   setTimeout(() => setCopiedReviewId(null), 2000);
                                 }}
-                                className={`w-full mt-1.5 px-2 py-1.5 text-[9px] font-black rounded-lg border flex items-center justify-center gap-1 transition-all cursor-pointer ${
-                                  copiedReviewId === review.id
-                                    ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                                    : 'bg-blue-50 text-blue-700 border-blue-200 hover:bg-blue-100'
-                                }`}
-                                title="Salin Format"
+                                onEdit={() => handleOpenEditMaps(review)}
+                                onDelete={() => handleDeleteMapsReview(review.id)}
                               >
-                                {copiedReviewId === review.id ? (
-                                  <>
-                                    <Check className="h-3 w-3 text-emerald-600" />
-                                    <span>Tersalin!</span>
-                                  </>
-                                ) : (
-                                  <>
-                                    <Copy className="h-3 w-3 text-blue-600" />
-                                    <span>Salin Format</span>
-                                  </>
-                                )}
-                              </button>
-
-                              <button
-                                type="button"
-                                onClick={() => handleDeleteMapsReview(review.id)}
-                                className="block mx-auto mt-1.5 text-slate-400 hover:text-red-600 p-1.5 rounded-lg hover:bg-red-50 transition-colors cursor-pointer"
-                                title="Hapus Laporan"
-                              >
-                                <Trash2 className="h-4 w-4" />
-                              </button>
-
-                              <button
-                                type="button"
-                                onClick={() => handleOpenEditMaps(review)}
-                                className="block mx-auto mt-1 text-slate-400 hover:text-blue-600 p-1.5 rounded-lg hover:bg-blue-50 transition-colors cursor-pointer"
-                                title="Edit Laporan"
-                              >
-                                <Edit className="h-4 w-4" />
-                              </button>
+                                <select
+                                  value={review.status || 'PENDING'}
+                                  onChange={(e) => handleUpdateMapsStatus(review.id, e.target.value as any)}
+                                  className={`rounded-lg border px-2 py-1 text-[10px] font-bold outline-none cursor-pointer w-full ${
+                                    review.status === 'DONE'
+                                      ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                      : review.status === 'PROGRESS'
+                                      ? 'bg-orange-50 text-orange-700 border-orange-200'
+                                      : review.status === 'READY'
+                                      ? 'bg-white text-slate-700 border-slate-300'
+                                      : review.status === 'SUDAH DIREKAP'
+                                      ? 'bg-purple-50 text-purple-700 border-purple-200'
+                                      : 'bg-sky-50 text-sky-700 border-sky-200'
+                                  }`}
+                                >
+                                  <option value="PENDING">PENDING</option>
+                                  <option value="PROGRESS">PROGRESS</option>
+                                  <option value="READY">READY</option>
+                                  <option value="SUDAH DIREKAP">SUDAH DIREKAP</option>
+                                  <option value="DONE">DONE</option>
+                                </select>
+                              </OrderRowActions>
                             </td>
 
 
@@ -3833,9 +3687,9 @@ export default function AdminPanel({ currentLang, onInstallApp, onSwitchToAdminS
                         <th className="px-4 py-3">Store / Klien</th>
                         <th className="px-4 py-3">Jenis Jasa</th>
                         <th className="px-4 py-3">Slot</th>
-                        <th className="px-4 py-3">Target & Format</th>
+                        <th className="px-4 py-3">Target</th>
                         <th className="px-4 py-3">Alasan & Bukti</th>
-                        <th className="px-4 py-3 text-center">Status / Aksi</th>
+                        <th className="px-4 py-3 text-center">Aksi</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100 text-xs text-slate-700">
@@ -3920,7 +3774,7 @@ export default function AdminPanel({ currentLang, onInstallApp, onSwitchToAdminS
                               {item.slot || 1} Slot
                             </td>
 
-                            {/* Target & Format */}
+                            {/* Target */}
                             <td className="px-4 py-3 space-y-1">
                               {item.maps_link && sanitizeUrl(item.maps_link) !== '#' ? (
                                 <a
@@ -3938,29 +3792,6 @@ export default function AdminPanel({ currentLang, onInstallApp, onSwitchToAdminS
                                   {item.maps_link || '-'}
                                 </span>
                               )}
-
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  const formatStr = `Link: ${item.maps_link}\nNama cust: ${item.client_name}\nNama st: ${item.store_name || '-'}\nJenis Jasa: ${item.service_type}\nSlot: ${item.slot || 1}\nAlasan: ${item.reason || item.notes || '-'}`;
-                                  navigator.clipboard.writeText(formatStr);
-                                  setCopiedMapReportId(item.id);
-                                  setTimeout(() => setCopiedMapReportId(null), 2000);
-                                }}
-                                className="inline-flex items-center gap-1.5 text-[9px] font-bold text-blue-600 hover:text-blue-800 uppercase tracking-wider bg-blue-50 px-2 py-0.5 rounded-lg transition-colors cursor-pointer font-sans"
-                              >
-                                {copiedMapReportId === item.id ? (
-                                  <>
-                                    <Check className="h-3 w-3 text-emerald-600" />
-                                    <span>Tersalin!</span>
-                                  </>
-                                ) : (
-                                  <>
-                                    <Copy className="h-3 w-3" />
-                                    <span>Salin Format</span>
-                                  </>
-                                )}
-                              </button>
                             </td>
 
                             {/* Alasan & Bukti */}
@@ -4000,9 +3831,18 @@ export default function AdminPanel({ currentLang, onInstallApp, onSwitchToAdminS
                             </td>
 
                             {/* Status & Actions */}
-                            <td className="px-4 py-3">
-                              <div className="flex flex-col gap-1.5 items-stretch">
-                                {/* Progres Status Selector */}
+                            <td className="px-3 py-3">
+                              <OrderRowActions
+                                copied={copiedMapReportId === item.id}
+                                onCopy={() => {
+                                  const formatStr = `Link: ${item.maps_link}\nNama cust: ${item.client_name}\nNama st: ${item.store_name || '-'}\nJenis Jasa: ${item.service_type}\nSlot: ${item.slot || 1}\nAlasan: ${item.reason || item.notes || '-'}`;
+                                  navigator.clipboard.writeText(formatStr);
+                                  setCopiedMapReportId(item.id);
+                                  setTimeout(() => setCopiedMapReportId(null), 2000);
+                                }}
+                                onEdit={() => handleOpenEditReportMap(item)}
+                                onDelete={() => handleDeleteReportMap(item.id)}
+                              >
                                 <select
                                   value={item.status || 'READY'}
                                   onChange={(e) => handleUpdateReportMapStatus(item.id, e.target.value)}
@@ -4024,30 +3864,7 @@ export default function AdminPanel({ currentLang, onInstallApp, onSwitchToAdminS
                                   <option value="SUDAH DIREKAP">SUDAH DIREKAP</option>
                                   <option value="DONE">DONE</option>
                                 </select>
-
-                                {/* Edit & Hapus Buttons */}
-                                <div className="flex items-center gap-1 mt-0.5">
-                                  <button
-                                    type="button"
-                                    onClick={() => handleOpenEditReportMap(item)}
-                                    className="flex-1 inline-flex items-center justify-center gap-1 text-[10px] font-bold text-blue-600 hover:bg-blue-50 py-1.5 rounded-lg transition-colors cursor-pointer border border-dashed border-blue-200 font-sans"
-                                    title="Edit Report Map"
-                                  >
-                                    <Edit className="h-3 w-3" />
-                                    <span>Edit</span>
-                                  </button>
-                                  
-                                  <button
-                                    type="button"
-                                    onClick={() => handleDeleteReportMap(item.id)}
-                                    className="flex-1 inline-flex items-center justify-center gap-1 text-[10px] font-bold text-red-600 hover:bg-red-50 py-1.5 rounded-lg transition-colors cursor-pointer border border-dashed border-red-200 font-sans"
-                                    title="Hapus Report Map"
-                                  >
-                                    <Trash2 className="h-3 w-3" />
-                                    <span>Hapus</span>
-                                  </button>
-                                </div>
-                              </div>
+                              </OrderRowActions>
                             </td>
                           </tr>
                         ))
