@@ -33,7 +33,7 @@ import { parseAccountsList } from '../utils/csvExport';
 import { countOperationalOrders, operationalDayKey } from '../utils/operationalOrderCounts';
 import { pauseAutoSyncFor } from '../utils/autoSyncManager';
 import { sanitizeUrl } from '../utils/security';
-import { loginWithBackend, clientLogout, getAuthHeaders, saveAuthSession, setViewAsShpSlot, requestWithCurrentSession } from '../lib/auth';
+import { loginWithBackend, clientLogout, getAuthHeaders, setViewAsShpSlot, requestWithCurrentSession } from '../lib/auth';
 import { GM_LOGO_DATA_URI, GM_LOGO_LOCAL_512 } from '../utils/gmLogoAsset';
 import { 
   TrendingUp, ShoppingBag, DollarSign, Clock, CheckCircle2, 
@@ -49,7 +49,7 @@ import {
 interface AdminPanelProps {
   currentLang: Language;
   onInstallApp?: () => void;
-  onSwitchToAdminShp?: () => void;
+  isAuthenticated: boolean;
 }
 
 const getSlotIndicatorName = (slot: string): string => {
@@ -271,7 +271,7 @@ const Pagination: React.FC<PaginationProps> = ({ currentPage, totalPages, onPage
   );
 };
 
-export default function AdminPanel({ currentLang, onInstallApp, onSwitchToAdminShp }: AdminPanelProps) {
+export default function AdminPanel({ currentLang, onInstallApp, isAuthenticated }: AdminPanelProps) {
   const t = TRANSLATIONS[currentLang];
 
   // Component States
@@ -389,13 +389,6 @@ export default function AdminPanel({ currentLang, onInstallApp, onSwitchToAdminS
   };
 
   // Authentication states
-  const [isAuthenticated, setIsAuthenticated] = useState<boolean>(() => {
-    try {
-      return sessionStorage.getItem('gm_admin_auth') === 'true' || localStorage.getItem('gm_admin_auth') === 'true';
-    } catch (e) {
-      return false;
-    }
-  });
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [rememberMe, setRememberMe] = useState(true);
@@ -412,43 +405,7 @@ export default function AdminPanel({ currentLang, onInstallApp, onSwitchToAdminS
     try {
       const res = await loginWithBackend(username.trim(), password, rememberMe);
       if (res.success && (res.user?.role === 'admin' || res.user?.role === 'adminshp')) {
-        setIsAuthenticated(true);
-        try {
-          if (res.user?.role === 'admin') {
-            sessionStorage.setItem('gm_admin_auth', 'true');
-            if (rememberMe) {
-              localStorage.setItem('gm_admin_auth', 'true');
-            } else {
-              localStorage.removeItem('gm_admin_auth');
-            }
-          } else if (res.user?.role === 'adminshp') {
-            sessionStorage.setItem('gm_adminshp_auth', 'true');
-            if (rememberMe) {
-              localStorage.setItem('gm_adminshp_auth', 'true');
-            } else {
-              localStorage.removeItem('gm_adminshp_auth');
-            }
-            if (res.user?.slot) {
-              sessionStorage.setItem('gm_adminshp_user', res.user.slot);
-              if (rememberMe) {
-                localStorage.setItem('gm_adminshp_user', res.user.slot);
-                localStorage.setItem(`gm_adminshp_auth_${res.user.slot}`, 'true');
-              }
-            }
-          }
-        } catch (err) {
-          console.warn('Storage restricted', err);
-        }
         setAuthError('');
-        window.dispatchEvent(new CustomEvent('admin-auth-change'));
-        window.dispatchEvent(new CustomEvent('adminshp-auth-change'));
-        window.dispatchEvent(new Event('gm_auth_changed'));
-        if (res.user?.role === 'adminshp' && onSwitchToAdminShp) {
-          if (res.user.slot) {
-            setViewAsShpSlot(res.user.slot);
-          }
-          onSwitchToAdminShp();
-        }
         toast.success(currentLang === 'id' ? 'Autentikasi berhasil! Selamat datang.' : 'Authentication successful! Welcome.');
       } else {
         setAuthError(res.error || (currentLang === 'id' ? 'Email/username atau kata sandi tidak sesuai!' : 'Invalid email/username or password!'));
@@ -467,7 +424,6 @@ export default function AdminPanel({ currentLang, onInstallApp, onSwitchToAdminS
 
   const handleLogout = () => {
     clientLogout();
-    setIsAuthenticated(false);
     try {
       sessionStorage.removeItem('gm_admin_auth');
       localStorage.removeItem('gm_admin_auth');
@@ -476,7 +432,6 @@ export default function AdminPanel({ currentLang, onInstallApp, onSwitchToAdminS
     }
     setUsername('');
     setPassword('');
-    window.dispatchEvent(new CustomEvent('admin-auth-change'));
   };
 
   // Broadcast active tab state to Admin Sidebar in Navbar
@@ -493,7 +448,7 @@ export default function AdminPanel({ currentLang, onInstallApp, onSwitchToAdminS
     const navigateOperational = (tab: 'shopee_orders' | 'maps_reviews' | 'maps_reports' | 'orders') => {
       isTabClicking.current = true;
       setActiveTab(tab);
-      window.history.pushState(null, '', '/admin');
+      window.history.pushState(null, '', '/superadmin');
       window.dispatchEvent(new PopStateEvent('popstate'));
       setTimeout(() => { isTabClicking.current = false; }, 50);
     };
@@ -512,7 +467,7 @@ export default function AdminPanel({ currentLang, onInstallApp, onSwitchToAdminS
     const onNavigateKeuangan = () => {
       isTabClicking.current = true;
       setActiveTab('keuangan');
-      window.history.pushState(null, '', '/admin/keuangan');
+      window.history.pushState(null, '', '/superadmin/keuangan');
       window.dispatchEvent(new PopStateEvent('popstate'));
       setTimeout(() => { isTabClicking.current = false; }, 50);
     };
@@ -520,7 +475,7 @@ export default function AdminPanel({ currentLang, onInstallApp, onSwitchToAdminS
       isTabClicking.current = true;
       setActiveTab('settings');
       setActiveSettingsTab('products');
-      window.history.pushState(null, '', '/admin/settings');
+      window.history.pushState(null, '', '/superadmin/settings');
       window.dispatchEvent(new PopStateEvent('popstate'));
       setTimeout(() => { isTabClicking.current = false; }, 50);
     };
@@ -528,7 +483,7 @@ export default function AdminPanel({ currentLang, onInstallApp, onSwitchToAdminS
       isTabClicking.current = true;
       setActiveTab('settings');
       setActiveSettingsTab('hero_stats');
-      window.history.pushState(null, '', '/admin/settings');
+      window.history.pushState(null, '', '/superadmin/settings');
       window.dispatchEvent(new PopStateEvent('popstate'));
       setTimeout(() => { isTabClicking.current = false; }, 50);
     };
@@ -536,7 +491,7 @@ export default function AdminPanel({ currentLang, onInstallApp, onSwitchToAdminS
       isTabClicking.current = true;
       setActiveTab('settings');
       setActiveSettingsTab('qris_config');
-      window.history.pushState(null, '', '/admin/settings');
+      window.history.pushState(null, '', '/superadmin/settings');
       window.dispatchEvent(new PopStateEvent('popstate'));
       setTimeout(() => { isTabClicking.current = false; }, 50);
     };
@@ -544,7 +499,7 @@ export default function AdminPanel({ currentLang, onInstallApp, onSwitchToAdminS
       isTabClicking.current = true;
       setActiveTab('settings');
       setActiveSettingsTab('app_install');
-      window.history.pushState(null, '', '/admin/settings');
+      window.history.pushState(null, '', '/superadmin/settings');
       window.dispatchEvent(new PopStateEvent('popstate'));
       setTimeout(() => { isTabClicking.current = false; }, 50);
     };
@@ -1158,6 +1113,7 @@ export default function AdminPanel({ currentLang, onInstallApp, onSwitchToAdminS
   };
 
   useEffect(() => {
+    if (!isAuthenticated) return;
     loadDashboardData(false);
     const refreshWorkerAssignments = () => {
       if (document.hidden) return;
@@ -1276,17 +1232,17 @@ export default function AdminPanel({ currentLang, onInstallApp, onSwitchToAdminS
       window.removeEventListener('gm_spreadsheet_data_synced', handleAutoSynced);
       window.removeEventListener('gm_supabase_data_synced', handleAutoSynced);
     };
-  }, []);
+  }, [isAuthenticated]);
 
   useEffect(() => {
     const checkLocationRoute = () => {
       if (isTabClicking.current) return;
-      const pathname = window.location.pathname;
-      if (pathname === '/admin/settings' || pathname === '/admin/settings/') {
+      const pathname = window.location.pathname.replace(/^\/admin\//, '/superadmin/');
+      if (pathname === '/superadmin/settings' || pathname === '/superadmin/settings/') {
         setActiveTab('settings');
-      } else if (pathname === '/admin/devpayroll' || pathname === '/admin/devpayroll/' || pathname === '/admin/keuangan' || pathname === '/admin/keuangan/') {
+      } else if (pathname === '/superadmin/devpayroll' || pathname === '/superadmin/devpayroll/' || pathname === '/superadmin/keuangan' || pathname === '/superadmin/keuangan/') {
         setActiveTab('keuangan');
-      } else if (pathname === '/admin' || pathname === '/admin/') {
+      } else if (pathname === '/superadmin' || pathname === '/superadmin/') {
         setActiveTab(prev => (prev === 'settings' || prev === 'keuangan') ? 'orders' : prev);
       }
     };
@@ -2123,9 +2079,6 @@ export default function AdminPanel({ currentLang, onInstallApp, onSwitchToAdminS
                         // Sesi Supabase Auth Super Admin tetap utuh dan aktif.
                         setViewAsShpSlot(slot);
                         toast.success(`Mode Peninjau: Melihat sebagai Admin ${name}`);
-                        if (onSwitchToAdminShp) {
-                          onSwitchToAdminShp();
-                        }
                       }}
                       className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-100 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 hover:bg-indigo-50 dark:hover:bg-indigo-950 hover:border-indigo-200 dark:hover:border-indigo-900 text-slate-700 dark:text-slate-300 text-xs font-bold transition-all active:scale-95 cursor-pointer"
                     >
@@ -2188,7 +2141,7 @@ export default function AdminPanel({ currentLang, onInstallApp, onSwitchToAdminS
                   onClick={() => {
                     isTabClicking.current = true;
                     setActiveTab('shopee_orders');
-                    window.history.pushState(null, '', '/admin');
+                    window.history.pushState(null, '', '/superadmin');
                     window.dispatchEvent(new PopStateEvent('popstate'));
                     setTimeout(() => { isTabClicking.current = false; }, 50);
                   }}
@@ -2207,7 +2160,7 @@ export default function AdminPanel({ currentLang, onInstallApp, onSwitchToAdminS
                   onClick={() => {
                     isTabClicking.current = true;
                     setActiveTab('maps_reviews');
-                    window.history.pushState(null, '', '/admin');
+                    window.history.pushState(null, '', '/superadmin');
                     window.dispatchEvent(new PopStateEvent('popstate'));
                     setTimeout(() => { isTabClicking.current = false; }, 50);
                   }}
@@ -2226,7 +2179,7 @@ export default function AdminPanel({ currentLang, onInstallApp, onSwitchToAdminS
                   onClick={() => {
                     isTabClicking.current = true;
                     setActiveTab('maps_reports');
-                    window.history.pushState(null, '', '/admin');
+                    window.history.pushState(null, '', '/superadmin');
                     window.dispatchEvent(new PopStateEvent('popstate'));
                     setTimeout(() => { isTabClicking.current = false; }, 50);
                   }}
@@ -2245,7 +2198,7 @@ export default function AdminPanel({ currentLang, onInstallApp, onSwitchToAdminS
                   onClick={() => {
                     isTabClicking.current = true;
                     setActiveTab('orders');
-                    window.history.pushState(null, '', '/admin');
+                    window.history.pushState(null, '', '/superadmin');
                     window.dispatchEvent(new PopStateEvent('popstate'));
                     setTimeout(() => { isTabClicking.current = false; }, 50);
                   }}
@@ -3893,7 +3846,7 @@ export default function AdminPanel({ currentLang, onInstallApp, onSwitchToAdminS
                   type="button"
                   onClick={() => {
                     setActiveTab('orders');
-                    window.history.pushState(null, '', '/admin');
+                    window.history.pushState(null, '', '/superadmin');
                     window.dispatchEvent(new PopStateEvent('popstate'));
                   }}
                   className="w-full flex items-center justify-center gap-2 px-3.5 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-200 text-xs font-black transition-all border border-slate-200 dark:border-slate-700/80 cursor-pointer shadow-xs active:scale-95"
@@ -4650,7 +4603,7 @@ export default function AdminPanel({ currentLang, onInstallApp, onSwitchToAdminS
               onUpdateOrderStatus={handleUpdateOrderStatus}
               onBackToDashboard={() => {
                 setActiveTab('orders');
-                window.history.pushState(null, '', '/admin');
+                window.history.pushState(null, '', '/superadmin');
                 window.dispatchEvent(new PopStateEvent('popstate'));
               }}
             />
