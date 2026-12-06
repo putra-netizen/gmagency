@@ -3,7 +3,7 @@
   "name": "GM AGENCY",
   "short_name": "GM AGENCY",
   "description": "GM Agency Admin & Order Management",
-  "start_url": "/admin",
+  "start_url": "/login/admin",
   "scope": "/",
   "display": "standalone",
   "background_color": "#ffffff",

@@ -17,7 +17,8 @@ import { Product, Language, Order } from './types';
 import { dbGetProducts, isSupabaseConfigured, dbIsSupabaseConnected, supabase } from './lib/supabase';
 import { TRANSLATIONS } from './lib/translations';
 import { initGlobalAutoSync } from './utils/autoSyncManager';
-import { getAuthUser, resolveUserRole, getViewAsShpSlot, setViewAsShpSlot, updateStoredAccessToken } from './lib/auth';
+import { getViewAsShpSlot, setViewAsShpSlot, updateStoredAccessToken, requestWithCurrentSession, type AuthUser } from './lib/auth';
+import { ADMIN_LOGIN_PATH, getAdminPortalPath, getShopeeAdminRoute, isAdminPortalPath } from './utils/adminRoutes';
 import { MessageSquare, Phone, MapPin, Mail, Clock, ShieldCheck, Heart, AlertCircle, Shield, Award, Sparkles, CheckCircle2, UserCheck, ArrowRight, Zap } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { RevealFadeUp, RevealScale, RevealStaggerContainer, RevealStaggerItem } from './components/RevealMotion';
@@ -36,84 +37,56 @@ export default function App() {
 
   const [currentView, setCurrentView] = useState<'home' | 'admin' | 'not-found'>(() => {
     const path = window.location.pathname;
-    const isStandalone = window.matchMedia('(display-mode: standalone)').matches || (window.navigator as any).standalone === true;
-    if (isStandalone && (path === '/' || path === '' || path === '/home')) {
-      try {
-        window.history.replaceState(null, '', '/admin');
-      } catch (e) {}
-      return 'admin';
-    }
-    if (path === '/' || path === '' || path === '/home') return 'home';
-    if (path === '/admin' || path.startsWith('/admin/')) return 'admin';
-    return 'not-found';
+    if (isAdminPortalPath(path)) return 'admin';
+    return path === '/' || path === '/home' ? 'home' : 'not-found';
   });
-
-  // Track authenticated role for portal: 'admin' | 'adminshp' | 'finance' | 'worker' | null
-  const [adminRole, setAdminRole] = useState<'admin' | 'adminshp' | 'finance' | 'worker' | null>(() => {
-    try {
-      const user = getAuthUser();
-      if (user?.role) return user.role;
-      return null;
-    } catch (e) {
-      return null;
-    }
-  });
-
-  const [viewAsShpSlot, setViewAsShpSlotState] = useState<string | null>(() => {
-    return getViewAsShpSlot();
-  });
-
+  const [adminUser, setAdminUser] = useState<AuthUser | null | undefined>(undefined);
+  const [viewAsShpSlot, setViewAsShpSlotState] = useState(getViewAsShpSlot);
   const [isAdminSidebarOpen, setIsAdminSidebarOpen] = useState(false);
+  const shopeeAdminRoute = getShopeeAdminRoute(adminUser);
+  const previewSlot = adminUser?.role === 'admin' ? viewAsShpSlot : null;
 
   useEffect(() => {
     let authRevision = 0;
-    let roleTimer: ReturnType<typeof setTimeout> | undefined;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const checkSession = () => {
+      const revision = ++authRevision;
+      clearTimeout(timer);
+      // Run after Supabase releases its auth event lock.
+      timer = setTimeout(async () => {
+        let user: AuthUser | null = null;
+        try {
+          const response = await requestWithCurrentSession('/api/auth/me', { cache: 'no-store' });
+          if (response.ok) {
+            const result = await response.json();
+            if (result.valid) user = result.user;
+          }
+        } catch {
+          // The portal stays closed when a session cannot be verified.
+        }
+        if (revision === authRevision) setAdminUser(user);
+      }, 0);
+    };
+
     const { data: { subscription } } = supabase.auth.onAuthStateChange((event, session) => {
       if (session?.user) {
         updateStoredAccessToken(session.access_token);
-        if (event === 'TOKEN_REFRESHED') return;
-        const revision = ++authRevision;
-        clearTimeout(roleTimer);
-        // Role lookup may call Supabase, so wait until the auth event releases its lock.
-        roleTimer = setTimeout(() => {
-          void resolveUserRole(session.user).then(authUser => {
-            if (revision === authRevision) setAdminRole(authUser.role);
-          }).catch(console.error);
-        }, 0);
+        checkSession();
       } else if (event === 'SIGNED_OUT' || event === 'INITIAL_SESSION') {
         authRevision++;
-        clearTimeout(roleTimer);
-        setAdminRole(null);
+        clearTimeout(timer);
+        setAdminUser(null);
         setViewAsShpSlotState(null);
-        if (event === 'SIGNED_OUT') setViewAsShpSlot(null);
       }
     });
 
-    const handleAuthChange = () => {
-      try {
-        const user = getAuthUser();
-        if (user?.role) {
-          setAdminRole(user.role);
-        } else {
-          setAdminRole(null);
-        }
-        setViewAsShpSlotState(getViewAsShpSlot());
-      } catch (e) {
-        setAdminRole(null);
-        setViewAsShpSlotState(null);
-      }
-    };
-    window.addEventListener('admin-auth-change', handleAuthChange);
-    window.addEventListener('adminshp-auth-change', handleAuthChange);
-    window.addEventListener('gm_auth_changed', handleAuthChange);
-
+    const syncViewAs = () => setViewAsShpSlotState(getViewAsShpSlot());
+    window.addEventListener('gm_auth_changed', syncViewAs);
     return () => {
       authRevision++;
-      clearTimeout(roleTimer);
+      clearTimeout(timer);
       subscription.unsubscribe();
-      window.removeEventListener('admin-auth-change', handleAuthChange);
-      window.removeEventListener('adminshp-auth-change', handleAuthChange);
-      window.removeEventListener('gm_auth_changed', handleAuthChange);
+      window.removeEventListener('gm_auth_changed', syncViewAs);
     };
   }, []);
 
@@ -218,47 +191,34 @@ export default function App() {
     }
   };
 
-  // Sync route pathname (SPA routing)
   const handleViewChange = (view: 'home' | 'admin') => {
-    setCurrentView(view);
-    if (view === 'admin') {
-      window.history.pushState(null, '', '/admin');
-    } else {
-      window.history.pushState(null, '', '/home');
-    }
+    window.history.pushState(null, '', view === 'admin' ? ADMIN_LOGIN_PATH : '/home');
     window.dispatchEvent(new PopStateEvent('popstate'));
   };
 
-  // Listen to path changes
   useEffect(() => {
     const handleLocationChange = () => {
-      const path = window.location.pathname;
-      
-      // Cleanly strip any trailing hash leftover from old routes to keep URL pristine
-      if (window.location.hash) {
+      let path = window.location.pathname;
+      const isHome = path === '/' || path === '/home';
+      const isStandalone = window.matchMedia('(display-mode: standalone)').matches || (window.navigator as any).standalone === true;
+      if ((isHome && isStandalone) || path.replace(/\/+$/, '') === '/admin') {
+        path = ADMIN_LOGIN_PATH;
         window.history.replaceState(null, '', path);
       }
 
-      const isStandalone = window.matchMedia('(display-mode: standalone)').matches || (window.navigator as any).standalone === true;
-
-      if (isStandalone && (path === '/' || path === '' || path === '/home')) {
-        window.history.replaceState(null, '', '/admin');
-        setCurrentView('admin');
-      } else if (path === '/' || path === '' || path === '/home') {
-        setCurrentView('home');
-      } else if (path === '/admin' || path.startsWith('/admin/')) {
+      if (isAdminPortalPath(path)) {
+        const destination = getAdminPortalPath(path, adminUser);
+        if (destination !== path || window.location.hash) window.history.replaceState(null, '', destination);
         setCurrentView('admin');
       } else {
-        // Obsolete routes (e.g. /worker1-8, /adminshp, /adminshp1-4, etc.) show 404
-        setCurrentView('not-found');
+        if (window.location.hash) window.history.replaceState(null, '', path);
+        setCurrentView(isHome ? 'home' : 'not-found');
       }
     };
     handleLocationChange();
     window.addEventListener('popstate', handleLocationChange);
-    return () => {
-      window.removeEventListener('popstate', handleLocationChange);
-    };
-  }, []);
+    return () => window.removeEventListener('popstate', handleLocationChange);
+  }, [adminUser]);
 
   // Fetch products catalogue
   const loadProducts = async () => {
@@ -329,6 +289,8 @@ export default function App() {
         currentLang={currentLang}
         onLangChange={handleLangChange}
         currentView={currentView}
+        adminUser={adminUser}
+        viewAsSlot={previewSlot}
         onViewChange={handleViewChange}
         supabaseConnected={dbIsSupabaseConnected()}
         theme={theme}
@@ -658,15 +620,15 @@ export default function App() {
             </h1>
             <p className="text-sm text-slate-500 max-w-md mb-6 leading-relaxed">
               {currentLang === 'id'
-                ? 'Halaman atau portal yang Anda akses tidak tersedia. Akses seluruh portal manajemen GM Agency kini telah dipusatkan satu pintu di /admin.'
-                : 'The page you are trying to access is not available. All GM Agency management portals are now unified at /admin.'}
+                ? 'Halaman tidak tersedia. Masuk melalui portal admin GM Agency.'
+                : 'This page is unavailable. Sign in through the GM Agency admin portal.'}
             </p>
             <div className="flex flex-wrap items-center justify-center gap-3">
               <button
                 onClick={() => handleViewChange('admin')}
                 className="px-5 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold transition-all shadow-sm active:scale-95 cursor-pointer"
               >
-                Buka Portal /admin
+                Buka Portal Admin
               </button>
               <button
                 onClick={() => handleViewChange('home')}
@@ -677,35 +639,23 @@ export default function App() {
             </div>
           </div>
         ) : (
-          /* UNIFIED MANAGEMENT PORTAL SCREEN (/admin) */
           <div className="fade-in">
-            {adminRole === 'adminshp' || (adminRole === 'admin' && viewAsShpSlot) ? (
+            {adminUser === undefined ? (
+              <p role="status" className="py-16 text-center text-sm text-slate-600">
+                {currentLang === 'id' ? 'Memeriksa sesi login…' : 'Checking your session…'}
+              </p>
+            ) : shopeeAdminRoute || previewSlot ? (
               <AdminShpPanel
+                key={shopeeAdminRoute?.slot || previewSlot}
                 currentLang={currentLang}
-                viewAsSlot={viewAsShpSlot}
-                onReturnToGmAdmin={() => {
-                  setViewAsShpSlot(null);
-                  setViewAsShpSlotState(null);
-                  if (adminRole !== 'admin') {
-                    const user = getAuthUser();
-                    if (user?.role === 'admin') {
-                      setAdminRole('admin');
-                    }
-                  }
-                }}
+                viewAsSlot={shopeeAdminRoute?.slot || previewSlot}
+                onReturnToGmAdmin={() => setViewAsShpSlot(null)}
               />
             ) : (
               <AdminPanel
                 currentLang={currentLang}
+                isAuthenticated={adminUser?.role === 'admin'}
                 onInstallApp={handleInstallApp}
-                onSwitchToAdminShp={() => {
-                  const user = getAuthUser();
-                  const slot = user?.slot || (user?.inputer && user.inputer !== 'adminshp' ? (user.inputer === 'vira' ? 'adminshp3' : user.inputer === 'cika' ? 'adminshp2' : (user.inputer === 'arok' || user.inputer === 'ali') ? 'adminshp4' : user.inputer === 'era' ? 'adminshp1' : null) : null) || getViewAsShpSlot();
-                  if (slot) {
-                    setViewAsShpSlot(slot);
-                    setViewAsShpSlotState(slot);
-                  }
-                }}
               />
             )}
           </div>

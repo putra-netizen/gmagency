@@ -318,6 +318,7 @@ app.get('/api/health', (req, res) => {
 });
 
 // --- AUTHENTICATION & SECURITY ENDPOINTS (TAHAP 1 & 2) ---
+app.get('/admin', (_req, res) => res.redirect('/login/admin'));
 app.post('/api/auth/login', loginHandler);
 app.get('/api/auth/me', requireAuth, meHandler);
 app.post('/api/auth/adminshp/update-password', requireRole('admin'), async (req, res) => {

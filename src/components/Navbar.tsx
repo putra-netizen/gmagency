@@ -10,12 +10,14 @@ import { Language } from '../types';
 import { TRANSLATIONS } from '../lib/translations';
 import { Globe, ShieldAlert, Home, Grid, Settings, RefreshCw, LogOut, Sun, Moon, Menu, X, Wallet, Package, FileSpreadsheet, User, ShieldCheck, Database, TrendingUp, ShoppingBag, Star, MapPin, QrCode, Download, ExternalLink } from 'lucide-react';
 
-import { loginWithBackend, clientLogout, getAuthUser, getViewAsShpSlot, setViewAsShpSlot } from '../lib/auth';
+import { setViewAsShpSlot, type AuthUser } from '../lib/auth';
 
 interface NavbarProps {
   currentLang: Language;
   onLangChange: (lang: Language) => void;
   currentView: 'home' | 'admin' | 'not-found';
+  adminUser: AuthUser | null | undefined;
+  viewAsSlot: string | null;
   onViewChange: (view: 'home' | 'admin') => void;
   supabaseConnected: boolean;
   theme?: 'light' | 'dark';
@@ -28,6 +30,8 @@ export default function Navbar({
   currentLang,
   onLangChange,
   currentView,
+  adminUser,
+  viewAsSlot,
   onViewChange,
   supabaseConnected,
   theme = 'dark',
@@ -37,7 +41,6 @@ export default function Navbar({
 }: NavbarProps) {
   const t = TRANSLATIONS[currentLang];
 
-  const [currentPath, setCurrentPath] = useState(window.location.pathname);
   const [internalSidebarOpen, setInternalSidebarOpen] = useState(false);
   const isSidebarOpen = isAdminSidebarOpen !== undefined ? isAdminSidebarOpen : internalSidebarOpen;
 
@@ -56,37 +59,8 @@ export default function Navbar({
   });
   const [activeShpTab, setActiveShpTab] = useState<'shopee' | 'maps' | 'report_maps'>('shopee');
 
-  const [viewAsSlot, setViewAsSlot] = useState<string | null>(() => {
-    try {
-      return getViewAsShpSlot();
-    } catch {
-      return null;
-    }
-  });
-
-  const [isAdminAuth, setIsAdminAuth] = useState(() => {
-    try {
-      const user = getAuthUser();
-      if (user?.role === 'admin') return true;
-      return sessionStorage.getItem('gm_admin_auth') === 'true' || localStorage.getItem('gm_admin_auth') === 'true';
-    } catch (e) {
-      return false;
-    }
-  });
-
-  const [isShpAuth, setIsShpAuth] = useState(() => {
-    try {
-      const user = getAuthUser();
-      if (user?.role === 'admin') return false;
-      if (user?.role === 'adminshp') return true;
-      const hasAdmin = sessionStorage.getItem('gm_admin_auth') === 'true' || localStorage.getItem('gm_admin_auth') === 'true';
-      if (hasAdmin) return false;
-      return sessionStorage.getItem('gm_adminshp_auth') === 'true' || localStorage.getItem('gm_adminshp_auth') === 'true';
-    } catch (e) {
-      return false;
-    }
-  });
-
+  const isAdminAuth = adminUser?.role === 'admin';
+  const isShpAuth = adminUser?.role === 'adminshp';
   const isSuperAdminOnly = Boolean(isAdminAuth && !isShpAuth && !viewAsSlot);
   const isAdminShpSession = Boolean((!isAdminAuth && isShpAuth) || (isAdminAuth && viewAsSlot));
   const canShowAdminSidebar = Boolean(currentView === 'admin' && (isSuperAdminOnly || isAdminShpSession));
@@ -96,14 +70,7 @@ export default function Navbar({
       return 'Super Admin';
     }
     try {
-      const targetSlot = viewAsSlot || (() => {
-        const user = getAuthUser();
-        if (user?.role === 'adminshp') {
-          return user.slot || user.inputer || user.username || user.name || '';
-        }
-        return sessionStorage.getItem('gm_adminshp_user') || localStorage.getItem('gm_adminshp_user') || '';
-      })();
-
+      const targetSlot = viewAsSlot || adminUser?.slot || adminUser?.inputer || adminUser?.username || '';
       const normalized = (targetSlot || '').trim().toLowerCase();
       if (normalized === 'adminshp1' || normalized === 'adminera' || normalized === 'era') return 'Admin Era';
       if (normalized === 'adminshp2' || normalized === 'admincika' || normalized === 'cika') return 'Admin Cika';
@@ -140,9 +107,6 @@ export default function Navbar({
   }, [isSidebarOpen]);
 
   useEffect(() => {
-    const handleRoute = () => {
-      setCurrentPath(window.location.pathname);
-    };
     const handleTabChanged = (e: Event) => {
       const custom = e as CustomEvent<{ activeTab?: string; activeSettingsTab?: string }>;
       if (custom?.detail) {
@@ -158,32 +122,11 @@ export default function Navbar({
         setActiveShpTab(custom.detail.activeTab);
       }
     };
-    const handleAuthChange = () => {
-      const user = getAuthUser();
-      const viewAs = getViewAsShpSlot();
-      setViewAsSlot(viewAs);
-
-      const hasAdmin = user?.role === 'admin' || sessionStorage.getItem('gm_admin_auth') === 'true' || localStorage.getItem('gm_admin_auth') === 'true';
-      setIsAdminAuth(hasAdmin);
-      if (hasAdmin) {
-        setIsShpAuth(false);
-      } else {
-        setIsShpAuth(user?.role === 'adminshp' || sessionStorage.getItem('gm_adminshp_auth') === 'true' || localStorage.getItem('gm_adminshp_auth') === 'true');
-      }
-    };
-    window.addEventListener('popstate', handleRoute);
     window.addEventListener('admin-tab-changed', handleTabChanged);
     window.addEventListener('adminshp-tab-changed', handleShpTabChanged);
-    window.addEventListener('admin-auth-change', handleAuthChange);
-    window.addEventListener('adminshp-auth-change', handleAuthChange);
-    window.addEventListener('gm_auth_changed', handleAuthChange);
     return () => {
-      window.removeEventListener('popstate', handleRoute);
       window.removeEventListener('admin-tab-changed', handleTabChanged);
       window.removeEventListener('adminshp-tab-changed', handleShpTabChanged);
-      window.removeEventListener('admin-auth-change', handleAuthChange);
-      window.removeEventListener('adminshp-auth-change', handleAuthChange);
-      window.removeEventListener('gm_auth_changed', handleAuthChange);
     };
   }, []);
 
@@ -207,21 +150,21 @@ export default function Navbar({
           label: 'Keuangan & Omset',
           icon: Wallet,
           isActive: activeAdminSection.tab === 'keuangan',
-          onClick: () => navigateSidebar('admin-navigate-keuangan', '/admin/keuangan')
+          onClick: () => navigateSidebar('admin-navigate-keuangan', '/superadmin/keuangan')
         },
         {
           id: 'menu-item-edit-katalog',
           label: 'Edit Katalog',
           icon: Package,
           isActive: activeAdminSection.tab === 'settings' && activeAdminSection.settingsTab === 'products',
-          onClick: () => navigateSidebar('admin-navigate-katalog', '/admin/settings')
+          onClick: () => navigateSidebar('admin-navigate-katalog', '/superadmin/settings')
         },
         {
           id: 'menu-item-cms-hero-stats',
           label: 'CMS Count Delivery',
           icon: TrendingUp,
           isActive: activeAdminSection.tab === 'settings' && activeAdminSection.settingsTab === 'hero_stats',
-          onClick: () => navigateSidebar('admin-navigate-hero-stats', '/admin/settings')
+          onClick: () => navigateSidebar('admin-navigate-hero-stats', '/superadmin/settings')
         }
       ]
     },
@@ -233,14 +176,14 @@ export default function Navbar({
           label: 'Konfigurasi QRIS',
           icon: QrCode,
           isActive: activeAdminSection.tab === 'settings' && activeAdminSection.settingsTab === 'qris_config',
-          onClick: () => navigateSidebar('admin-navigate-qris', '/admin/settings')
+          onClick: () => navigateSidebar('admin-navigate-qris', '/superadmin/settings')
         },
         {
           id: 'menu-item-app-install',
           label: 'Pasang Aplikasi',
           icon: Download,
           isActive: activeAdminSection.tab === 'settings' && activeAdminSection.settingsTab === 'app_install',
-          onClick: () => navigateSidebar('admin-navigate-app-install', '/admin/settings')
+          onClick: () => navigateSidebar('admin-navigate-app-install', '/superadmin/settings')
         }
       ]
     }
@@ -354,7 +297,6 @@ export default function Navbar({
                 onClick={() => {
                   if (viewAsSlot) {
                     setViewAsShpSlot(null);
-                    setViewAsSlot(null);
                   } else if (isAdminShpSession) {
                     window.dispatchEvent(new CustomEvent('adminshp-logout'));
                   } else {
@@ -563,7 +505,6 @@ export default function Navbar({
                       type="button"
                       onClick={() => {
                         setViewAsShpSlot(null);
-                        setViewAsSlot(null);
                       }}
                       className="w-full flex items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100 hover:text-slate-950 transition-colors cursor-pointer whitespace-nowrap"
                     >
