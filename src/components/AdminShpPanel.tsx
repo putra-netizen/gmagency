@@ -1,3 +1,4 @@
+import { OrderRowActions } from './OrderRowActions';
 import { SheetAssignmentField } from './SheetAssignmentField';
 import React, { useState, useEffect, useRef } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
@@ -29,11 +30,7 @@ import { GM_LOGO_DATA_URI, GM_LOGO_LOCAL_512 } from '../utils/gmLogoAsset';
 import { MonthlyDateRangePicker, TimeFilterConfig, isWithinCustomTimeframe } from './MonthlyDateRangePicker';
 import { ModernFilterSelect } from './ModernFilterSelect';
 import { 
-  Copy, 
   Plus, 
-  Check, 
-  Trash2, 
-  Edit,
   User, 
   ExternalLink, 
   FileText, 
@@ -2235,9 +2232,9 @@ Format Chat : ${data.notes || '-'}`;
                       <col className="w-[10%]" />
                       <col className="w-[10%]" />
                       <col className="w-[12%]" />
-                      <col className="w-[18%]" />
+                      <col className="w-[14%]" />
                       <col className="w-[9%]" />
-                      <col className="w-[9%]" />
+                      <col className="w-[13%]" />
                     </colgroup>
                     <thead>
                       <tr className="bg-slate-50/50 border-b border-slate-100 text-slate-450 text-[10px] font-bold uppercase tracking-wider">
@@ -2341,23 +2338,12 @@ Format Chat : ${data.notes || '-'}`;
                                 {order.notes || '-'}
                               </td>
 
-                              {/* Format text output with single button copy */}
+                              {/* Format text output */}
                               <td className="px-4 py-3">
-                                <div className="bg-slate-50 rounded-xl p-2.5 border border-slate-100 relative group max-h-[110px] overflow-y-auto">
+                                <div className="bg-slate-50 rounded-xl p-2.5 border border-slate-100 max-h-[110px] overflow-y-auto">
                                   <pre className="font-mono text-[9px] text-slate-600 leading-normal whitespace-pre-wrap select-all">
                                     {formatStr}
                                   </pre>
-                                  <button
-                                    onClick={() => copyToClipboard(formatStr, order.id)}
-                                    className="absolute top-1.5 right-1.5 bg-white border border-slate-200 hover:border-slate-400 p-1 rounded-lg shadow-sm opacity-100 lg:opacity-0 group-hover:opacity-100 transition-opacity cursor-pointer"
-                                    title="Salin Format"
-                                  >
-                                    {copiedId === order.id ? (
-                                      <Check className="h-3.5 w-3.5 text-emerald-600" />
-                                    ) : (
-                                      <Copy className="h-3.5 w-3.5 text-slate-500" />
-                                    )}
-                                  </button>
                                 </div>
                               </td>
 
@@ -2369,50 +2355,13 @@ Format Chat : ${data.notes || '-'}`;
                             </td>
 
                               {/* Aksi */}
-                              <td className="px-3 py-3 text-center space-y-1.5">
-                                <button
-                                  type="button"
-                                  onClick={() => copyToClipboard(formatStr, order.id)}
-                                  className={`w-full px-2 py-1.5 text-[9px] font-black rounded-lg border flex items-center justify-center gap-1 transition-all cursor-pointer ${
-                                    copiedId === order.id
-                                      ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                                      : 'bg-blue-50 text-blue-700 border-blue-200 hover:bg-blue-100'
-                                  }`}
-                                  title="Salin Format"
-                                >
-                                  {copiedId === order.id ? (
-                                    <>
-                                      <Check className="h-3 w-3 text-emerald-600" />
-                                      <span>Tersalin!</span>
-                                    </>
-                                  ) : (
-                                    <>
-                                      <Copy className="h-3 w-3 text-blue-600" />
-                                      <span>Salin Format</span>
-                                    </>
-                                  )}
-                                </button>
-
-                                {(!order.created_by || isSameInputer(order.created_by, currentAdminUser)) && (
-                                  <div className="grid grid-cols-2 gap-1">
-                                    <button
-                                      type="button"
-                                      onClick={() => handleOpenEditShopee(order)}
-                                      className="p-1.5 text-blue-500 hover:bg-blue-50 hover:text-blue-700 rounded-lg border border-dashed border-blue-200 transition-colors cursor-pointer flex items-center justify-center"
-                                      title="Edit Order"
-                                    >
-                                      <Edit className="h-3.5 w-3.5" />
-                                    </button>
-                                    <button
-                                      type="button"
-                                      onClick={() => handleDeleteShopeeOrder(order.id)}
-                                      className="p-1.5 text-red-500 hover:bg-red-50 hover:text-red-700 rounded-lg border border-dashed border-red-200 transition-colors cursor-pointer flex items-center justify-center"
-                                      title="Hapus Order"
-                                    >
-                                      <Trash2 className="h-3.5 w-3.5" />
-                                    </button>
-                                  </div>
-                                )}
+                              <td className="px-3 py-3">
+                                <OrderRowActions
+                                  copied={copiedId === order.id}
+                                  onCopy={() => copyToClipboard(formatStr, order.id)}
+                                  onEdit={(!order.created_by || isSameInputer(order.created_by, currentAdminUser)) ? () => handleOpenEditShopee(order) : undefined}
+                                  onDelete={(!order.created_by || isSameInputer(order.created_by, currentAdminUser)) ? () => handleDeleteShopeeOrder(order.id) : undefined}
+                                />
                               </td>
                             </tr>
                           );
@@ -2669,9 +2618,9 @@ Format Chat : ${data.notes || '-'}`;
                         <col className="w-[10%]" />
                         <col className="w-[12%]" />
                         <col className="w-[13%]" />
-                        <col className="w-[17%]" />
+                        <col className="w-[14%]" />
                         <col className="w-[12%]" />
-                        <col className="w-[10%]" />
+                        <col className="w-[13%]" />
                       </colgroup>
                       <thead>
                         <tr className="bg-slate-50/50 border-b border-slate-100 text-slate-450 text-[10px] font-bold uppercase tracking-wider">
@@ -2788,24 +2737,12 @@ Format Chat : ${data.notes || '-'}`;
                                   />
                                 </td>
 
-                                {/* Format Pesanan with Single Button Copy */}
+                                {/* Format Pesanan */}
                                 <td className="px-4 py-3">
-                                  <div className="bg-slate-50 rounded-xl p-2.5 border border-slate-100 relative group max-h-[110px] overflow-y-auto">
+                                  <div className="bg-slate-50 rounded-xl p-2.5 border border-slate-100 max-h-[110px] overflow-y-auto">
                                     <pre className="font-mono text-[9px] text-slate-600 leading-normal whitespace-pre-wrap select-all">
                                       {formatStr}
                                     </pre>
-                                    <button
-                                      type="button"
-                                      onClick={() => copyToClipboard(formatStr, item.id)}
-                                      className="absolute top-1.5 right-1.5 bg-white border border-slate-200 hover:border-slate-400 p-1 rounded-lg shadow-sm opacity-100 lg:opacity-0 group-hover:opacity-100 transition-opacity cursor-pointer"
-                                      title="Salin Format"
-                                    >
-                                      {copiedId === item.id ? (
-                                        <Check className="h-3.5 w-3.5 text-emerald-600" />
-                                      ) : (
-                                        <Copy className="h-3.5 w-3.5 text-slate-500" />
-                                      )}
-                                    </button>
                                   </div>
                                 </td>
 
@@ -2838,50 +2775,13 @@ Format Chat : ${data.notes || '-'}`;
                                 </td>
 
                                 {/* Aksi */}
-                                <td className="px-4 py-3 text-center space-y-2">
-                                  <button
-                                    type="button"
-                                    onClick={() => copyToClipboard(formatStr, item.id)}
-                                    className={`w-full px-2 py-1.5 text-[9px] font-black rounded-lg border flex items-center justify-center gap-1 transition-all cursor-pointer ${
-                                      copiedId === item.id
-                                        ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                                        : 'bg-blue-50 text-blue-700 border-blue-200 hover:bg-blue-100'
-                                    }`}
-                                    title="Salin Format"
-                                  >
-                                    {copiedId === item.id ? (
-                                      <>
-                                        <Check className="h-3 w-3 text-emerald-600" />
-                                        <span>Tersalin!</span>
-                                      </>
-                                    ) : (
-                                      <>
-                                        <Copy className="h-3 w-3 text-blue-600" />
-                                        <span>Salin Format</span>
-                                      </>
-                                    )}
-                                  </button>
-
-                                  {(!item.created_by || isSameInputer(item.created_by, currentAdminUser)) && (
-                                    <div className="flex items-center justify-center gap-1">
-                                      <button
-                                        type="button"
-                                        onClick={() => handleOpenEditMaps(item)}
-                                        className="p-1.5 text-slate-400 hover:text-purple-600 hover:bg-purple-50 rounded-lg transition-colors cursor-pointer"
-                                        title="Edit Target"
-                                      >
-                                        <Edit className="h-3.5 w-3.5" />
-                                      </button>
-                                      <button
-                                        type="button"
-                                        onClick={() => handleDeleteMapsReview(item.id)}
-                                        className="p-1.5 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded-lg transition-colors cursor-pointer"
-                                        title="Hapus Target"
-                                      >
-                                        <Trash2 className="h-3.5 w-3.5" />
-                                      </button>
-                                    </div>
-                                  )}
+                                <td className="px-3 py-3">
+                                  <OrderRowActions
+                                    copied={copiedId === item.id}
+                                    onCopy={() => copyToClipboard(formatStr, item.id)}
+                                    onEdit={(!item.created_by || isSameInputer(item.created_by, currentAdminUser)) ? () => handleOpenEditMaps(item) : undefined}
+                                    onDelete={(!item.created_by || isSameInputer(item.created_by, currentAdminUser)) ? () => handleDeleteMapsReview(item.id) : undefined}
+                                  />
                                 </td>
                               </tr>
                             );
@@ -3142,9 +3042,9 @@ Format Chat : ${data.notes || '-'}`;
                           <col className="w-[10%]" />
                           <col className="w-[12%]" />
                           <col className="w-[13%]" />
-                          <col className="w-[17%]" />
+                          <col className="w-[14%]" />
                           <col className="w-[12%]" />
-                          <col className="w-[10%]" />
+                          <col className="w-[13%]" />
                         </colgroup>
                         <thead>
                           <tr className="bg-slate-50/50 border-b border-slate-100 text-slate-450 text-[10px] font-bold uppercase tracking-wider">
@@ -3261,24 +3161,12 @@ Format Chat : ${data.notes || '-'}`;
                                     />
                                   </td>
 
-                                  {/* Format Pesanan with Single Button Copy */}
+                                  {/* Format Pesanan */}
                                   <td className="px-4 py-3">
-                                    <div className="bg-slate-50 rounded-xl p-2.5 border border-slate-100 relative group max-h-[110px] overflow-y-auto">
+                                    <div className="bg-slate-50 rounded-xl p-2.5 border border-slate-100 max-h-[110px] overflow-y-auto">
                                       <pre className="font-mono text-[9px] text-slate-600 leading-normal whitespace-pre-wrap select-all">
                                         {formatStr}
                                       </pre>
-                                      <button
-                                        type="button"
-                                        onClick={() => copyToClipboard(formatStr, item.id)}
-                                        className="absolute top-1.5 right-1.5 bg-white border border-slate-200 hover:border-slate-400 p-1 rounded-lg shadow-sm opacity-100 lg:opacity-0 group-hover:opacity-100 transition-opacity cursor-pointer"
-                                        title="Salin Format"
-                                      >
-                                        {copiedId === item.id ? (
-                                          <Check className="h-3.5 w-3.5 text-emerald-600" />
-                                        ) : (
-                                          <Copy className="h-3.5 w-3.5 text-slate-500" />
-                                        )}
-                                      </button>
                                     </div>
                                   </td>
 
@@ -3311,50 +3199,13 @@ Format Chat : ${data.notes || '-'}`;
                                   </td>
 
                                   {/* Aksi */}
-                                  <td className="px-4 py-3 text-center space-y-2">
-                                    <button
-                                      type="button"
-                                      onClick={() => copyToClipboard(formatStr, item.id)}
-                                      className={`w-full px-2 py-1.5 text-[9px] font-black rounded-lg border flex items-center justify-center gap-1 transition-all cursor-pointer ${
-                                        copiedId === item.id
-                                          ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                                          : 'bg-blue-50 text-blue-700 border-blue-200 hover:bg-blue-100'
-                                      }`}
-                                      title="Salin Format"
-                                    >
-                                      {copiedId === item.id ? (
-                                        <>
-                                          <Check className="h-3 w-3 text-emerald-600" />
-                                          <span>Tersalin!</span>
-                                        </>
-                                      ) : (
-                                        <>
-                                          <Copy className="h-3 w-3 text-blue-600" />
-                                          <span>Salin Format</span>
-                                        </>
-                                      )}
-                                    </button>
-
-                                    {(!item.created_by || isSameInputer(item.created_by, currentAdminUser)) && (
-                                      <div className="flex items-center justify-center gap-1">
-                                        <button
-                                          type="button"
-                                          onClick={() => handleOpenEditReportMap(item)}
-                                          className="p-1.5 text-slate-400 hover:text-purple-600 hover:bg-purple-50 rounded-lg transition-colors cursor-pointer"
-                                          title="Edit Target"
-                                        >
-                                          <Edit className="h-3.5 w-3.5" />
-                                        </button>
-                                        <button
-                                          type="button"
-                                          onClick={() => handleDeleteReportMap(item.id)}
-                                          className="p-1.5 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded-lg transition-colors cursor-pointer"
-                                          title="Hapus Target"
-                                        >
-                                          <Trash2 className="h-3.5 w-3.5" />
-                                        </button>
-                                      </div>
-                                    )}
+                                  <td className="px-3 py-3">
+                                    <OrderRowActions
+                                      copied={copiedId === item.id}
+                                      onCopy={() => copyToClipboard(formatStr, item.id)}
+                                      onEdit={(!item.created_by || isSameInputer(item.created_by, currentAdminUser)) ? () => handleOpenEditReportMap(item) : undefined}
+                                      onDelete={(!item.created_by || isSameInputer(item.created_by, currentAdminUser)) ? () => handleDeleteReportMap(item.id) : undefined}
+                                    />
                                   </td>
                                 </tr>
                               );
