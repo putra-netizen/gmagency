@@ -2103,16 +2103,21 @@ export default function AdminPanel({ currentLang, onInstallApp, isAuthenticated 
                       <div className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-xl ${iconStyle}`}>
                         <Icon className="h-4 w-4" />
                       </div>
-                      {completed ? (
+                      {completed && (daily > 0 || completed.daily > 0) && (
                         <div className="flex flex-wrap gap-1">
-                          <span title="Pesanan baru hari ini" className="whitespace-nowrap rounded-full bg-blue-50 px-2 py-1 text-[10px] font-bold tabular-nums text-blue-700 dark:bg-blue-950/50 dark:text-blue-300">
-                            +{daily.toLocaleString('id-ID')}<span className="sr-only"> pesanan baru hari ini</span>
-                          </span>
-                          <span title="Pesanan sukses hari ini" className="whitespace-nowrap rounded-full bg-emerald-50 px-2 py-1 text-[10px] font-bold tabular-nums text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300">
-                            +{completed.daily.toLocaleString('id-ID')}<span className="sr-only"> pesanan sukses hari ini</span>
-                          </span>
+                          {daily > 0 && (
+                            <span title="Pesanan baru hari ini" className="whitespace-nowrap rounded-full bg-blue-50 px-2 py-1 text-[10px] font-bold tabular-nums text-blue-700 dark:bg-blue-950/50 dark:text-blue-300">
+                              +{daily.toLocaleString('id-ID')}<span className="sr-only"> pesanan baru hari ini</span>
+                            </span>
+                          )}
+                          {completed.daily > 0 && (
+                            <span title="Pesanan sukses hari ini" className="whitespace-nowrap rounded-full bg-emerald-50 px-2 py-1 text-[10px] font-bold tabular-nums text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300">
+                              +{completed.daily.toLocaleString('id-ID')}<span className="sr-only"> pesanan sukses hari ini</span>
+                            </span>
+                          )}
                         </div>
-                      ) : (
+                      )}
+                      {!completed && daily > 0 && (
                         <span className="whitespace-nowrap rounded-full bg-emerald-50 px-2 py-1 text-[10px] font-bold tabular-nums text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300">
                           +{daily.toLocaleString('id-ID')} hari ini
                         </span>
