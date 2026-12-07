@@ -38,6 +38,7 @@ import {
   isAllowedGoogleSheetUrl,
   isSosmedRow,
   parseFlexibleWibDate,
+  shiftWibDate,
   toWibDateString,
   cleanWorkerValue,
   normalizeAdminCreator,
@@ -2392,9 +2393,9 @@ app.patch('/api/shopee_orders/:id/sheet-assignment', requireRole('admin', 'admin
       }
       const date = toWibDateString(order.created_at);
       if (!date) return { http: 409, error: 'Tanggal pesanan tidak valid untuk pencocokan spreadsheet.' };
-      const sameDay = await adapter.fetchExistingOrders(date, date);
+      const nearbyOrders = await adapter.fetchExistingOrders(shiftWibDate(date, -1) || date, shiftWibDate(date, 1) || date);
       if (!lastSheetAssignments) lastSheetAssignments = await loadAssignmentSnapshot();
-      await writePrivateAssignment(order, sameDay, assignment, nextValue, lastSheetAssignments);
+      await writePrivateAssignment(order, nearbyOrders, assignment, nextValue, lastSheetAssignments);
       if (order[assignment] !== nextValue) {
         const patch = { [assignment]: nextValue };
         const { error } = await adapter.updateShopeeOrderWorker(id, patch, order);

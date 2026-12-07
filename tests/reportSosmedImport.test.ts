@@ -904,4 +904,119 @@ test('Old data matching (minWibDate empty), WA734/NA161 screenshot matching, she
   assert.equal(storage.orders.filter((o) => o.work_order === 'MDK666').length, 1);
 });
 
+test('strict sheet sync and private assignment handle H±1 midnight WIB, buyer suffix (3), hyphenated dates, and cross-tab rows without duplicates', async (t) => {
+  assert.equal(parseFlexibleWibDate('2-Des-2026').wibDate, '2026-12-02');
+  assert.equal(parseFlexibleWibDate('01-Dec-26').wibDate, '2026-12-01');
+  assert.equal(parseFlexibleWibDate('02.12.2026').wibDate, '2026-12-02');
+
+  const screenshotOrder: ExistingOrderRecord = {
+    id: 'shp-2895-midnight',
+    order_type: 'REPORT_ALL_SOSMED',
+    store_name: 'KN',
+    buyer_name: 'silvertechpro (3)',
+    service_type: 'Report Tiktok',
+    quantity: 300,
+    target_link: 'http://www.instagram.com/pangka',
+    work_order: '',
+    worker_id: '',
+    formatted_text: '',
+    created_by: 'cika',
+    created_at: '2026-12-02T01:54:00+07:00',
+  };
+
+  // Sheet row logged on 01/12/2026 (H-1) with "silvertechpro" (without "(3)")
+  const sheetTab: ParsedSheetTabResult = {
+    tabName: 'REPORT ALL SOSMED',
+    headers: ['Tanggal', 'No Order', 'Nama Toko', 'Nama Klien', 'LINK Target', 'SPAM', 'Order', 'Worker'],
+    rows: [
+      {
+        rowNumber: 5,
+        cells: ['1-Des-2026', 'KN184', 'KN', 'silvertechpro', 'https://www.instagram.com/pangka/?igsh=abc', 'Report Tiktok', '300', 'Romo'],
+      },
+    ],
+  };
+
+  // 1. findAssignmentRow locates the H-1 / suffix-stripped row cleanly
+  assert.equal(findAssignmentRow(sheetTab, screenshotOrder, [screenshotOrder]).rowNumber, 5);
+
+  // Guard: distinct numeric tags (2) vs (3) do not cross-match as same buyer if target differs or ambiguous
+  const tagTwoOrder: ExistingOrderRecord = {
+    ...screenshotOrder,
+    id: 'shp-tag2',
+    buyer_name: 'silvertechpro (2)',
+  };
+  assert.throws(
+    () => findAssignmentRow(sheetTab, screenshotOrder, [screenshotOrder, tagTwoOrder]),
+    /pesanan serupa/
+  );
+
+  // 2. strictSheetRows sync matches shp-2895-midnight and populates KN184 + Romo without creating duplicate shp-bot-* order
+  const storage = new MockImportStorage([screenshotOrder]);
+  const syncRes = await syncWorkersFromBotSheets(storage, {
+    prebuiltTabs: [sheetTab],
+    strictSheetRows: true,
+    minWibDate: '2026-12-01',
+    autoCreateMissing: true,
+    autoCreateMinWibDate: '2026-12-01',
+    dryRun: false,
+  });
+  assert.equal(syncRes.matchedCount, 1);
+  assert.equal(syncRes.updatedWorkOrdersCount, 1);
+  assert.equal(syncRes.updatedWorkersCount, 1);
+  assert.equal(syncRes.createdOrdersCount, 0);
+  assert.equal(storage.orders.length, 1);
+  assert.equal(storage.orders[0].work_order, 'KN184');
+  assert.equal(storage.orders[0].worker_id, 'Romo');
+
+  // 3. Cross-tab writePrivateAssignment fallback: Report WA in REPORT ALL SOSMED or Report Tiktok in JASA SPAM WHATSAPP
+  const { privateKey } = generateKeyPairSync('rsa', {
+    modulusLength: 2048,
+    privateKeyEncoding: { format: 'pem', type: 'pkcs8' },
+    publicKeyEncoding: { format: 'pem', type: 'spki' },
+  });
+  const prevEnv = {
+    GOOGLE_SERVICE_ACCOUNT_KEY: process.env.GOOGLE_SERVICE_ACCOUNT_KEY,
+    WORKER_BOT_SOSMED_SHEET_ID: process.env.WORKER_BOT_SOSMED_SHEET_ID,
+    WORKER_BOT_WA_SHEET_ID: process.env.WORKER_BOT_WA_SHEET_ID,
+  };
+  process.env.GOOGLE_SERVICE_ACCOUNT_KEY = JSON.stringify({ client_email: 'test@example.test', private_key: privateKey });
+  process.env.WORKER_BOT_SOSMED_SHEET_ID = 'sosmed_sheet';
+  process.env.WORKER_BOT_WA_SHEET_ID = 'wa_sheet';
+  t.after(() => {
+    for (const [k, v] of Object.entries(prevEnv)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+  });
+
+  const waCells = ['01/12/2026', '', 'KN', 'silvertechpro', 'https://www.instagram.com/pangka', 'Report Tiktok', '300', ''];
+  const writes: string[] = [];
+  t.mock.method(globalThis, 'fetch', async (input: string, init?: RequestInit) => {
+    const url = new URL(input);
+    if (url.hostname === 'oauth2.googleapis.com') return Response.json({ access_token: 'mock', expires_in: 3600 });
+    const parts = url.pathname.split('/spreadsheets/')[1].split('/values/');
+    const sheetId = parts[0];
+    const range = decodeURIComponent(parts[1]);
+    if (init?.method === 'PUT') {
+      const [[value]] = JSON.parse(String(init.body)).values;
+      writes.push(`${sheetId}:${range}=${value}`);
+      waCells[range.endsWith('H2') ? 7 : 1] = value;
+      return Response.json({ updatedData: { values: [[value]] } });
+    }
+    if (sheetId === 'sosmed_sheet') {
+      return Response.json({ values: [['Tanggal', 'No Order', 'Nama Toko', 'Nama Klien', 'LINK Target', 'SPAM', 'Order', 'Worker']] });
+    }
+    return Response.json({
+      values: range.endsWith('A1:Z')
+        ? [['Tanggal', 'No Order', 'Nama Toko', 'Nama Klien', 'No Target', 'SPAM', 'Order', 'Worker'], waCells]
+        : [waCells],
+    });
+  });
+
+  await writePrivateAssignment(screenshotOrder, [screenshotOrder], 'work_order', 'KN184');
+  await writePrivateAssignment({ ...screenshotOrder, work_order: 'KN184' }, [screenshotOrder], 'worker_id', 'Romo');
+  assert.deepEqual(writes, ["wa_sheet:'KELOLADATA'!B2=KN184", "wa_sheet:'KELOLADATA'!H2=Romo"]);
+});
+
+
 

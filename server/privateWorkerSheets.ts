@@ -1,8 +1,9 @@
 import { createHash, sign } from 'node:crypto';
 import { createClient } from '@supabase/supabase-js';
 import {
-  cleanWorkerValue, detectColumns, getServerSupabaseConfig, normalizeName, normalizeTargetLink,
-  parseFlexibleWibDate, pickBlankTargetAssignmentOrder, toWibDateString,
+  cleanWorkerValue, compareLinks, detectColumns, diffCalendarDays, getServerSupabaseConfig,
+  isBuyerCompatible, normalizeName, normalizeTargetLink, parseFlexibleWibDate,
+  pickBlankTargetAssignmentOrder, readSheetQuantity, toWibDateString,
 } from './reportSosmedImport';
 import type { ExistingOrderRecord, ParsedSheetTabResult } from './reportSosmedImport';
 
@@ -41,6 +42,17 @@ async function getToken(write = false) {
   return cachedToken.value;
 }
 
+function colLetter(index: number): string {
+  let n = index + 1;
+  let result = '';
+  while (n > 0) {
+    const rem = (n - 1) % 26;
+    result = String.fromCharCode(65 + rem) + result;
+    n = Math.floor((n - 1) / 26);
+  }
+  return result || 'A';
+}
+
 export async function readPrivateWorkerSheets(orderType?: ExistingOrderRecord['order_type']): Promise<ParsedSheetTabResult[]> {
   const token = await getToken();
   const selected = sources().filter(({ tabName }) => !orderType || tabName === sourceTab(orderType));
@@ -53,12 +65,15 @@ export async function readPrivateWorkerSheets(orderType?: ExistingOrderRecord['o
     if (!response.ok) throw new Error(`Spreadsheet ${tabName} tidak bisa dibaca (HTTP ${response.status}).`);
     const data = await response.json();
     const [head, ...rows] = (data.values || []) as unknown[][];
-    if (!head || !/^no\s*order$/i.test(String(head[1]).trim())) {
+    const cells = (row: unknown[]) => row.map((value) => String(value ?? '').replace(/^\uFEFF/, ''));
+    const headers = head ? cells(head) : [];
+    const probeCols = detectColumns(headers);
+    if (!head || (probeCols.noOrderIdx < 0 && !/^no\.?\s*order$/i.test(String(head[1] ?? '').trim()))) {
       throw new Error(`Kolom No Order tidak ditemukan di spreadsheet ${tabName}.`);
     }
-    const cells = (row: unknown[]) => row.map((value) => String(value ?? ''));
-    const headers = cells(head);
-    headers[0] = 'Tanggal';
+    if (!headers[0] || probeCols.dateIdx < 0) {
+      headers[0] = 'Tanggal';
+    }
     return { tabName, headers, rows: rows.map((row, i) => ({ rowNumber: i + 2, cells: cells(row) })) };
   }));
 }
@@ -71,18 +86,26 @@ export type AssignmentField = 'work_order' | 'worker_id';
 
 export class WorkerSheetConflict extends Error {}
 
-export function findAssignmentRow(tab: ParsedSheetTabResult, order: ExistingOrderRecord, orders: ExistingOrderRecord[]) {
+export function findAssignmentRow(
+  tab: ParsedSheetTabResult,
+  order: ExistingOrderRecord,
+  orders: ExistingOrderRecord[],
+  options?: { hintNoOrder?: string }
+) {
   const cols = detectColumns(tab.headers);
   if (cols.noOrderIdx < 0 || cols.workerIdx < 0) throw new Error('Kolom No Order atau Worker tidak tersedia.');
   const date = toWibDateString(order.created_at);
-  const target = normalizeTargetLink(order.target_link).canonicalUrl;
+  const targetInfo = normalizeTargetLink(order.target_link);
+  const target = targetInfo.canonicalUrl;
   const store = normalizeName(order.store_name);
   const buyer = normalizeName(order.buyer_name);
   const currentNo = cleanWorkerValue(order.work_order).toUpperCase();
+  const hintNo = cleanWorkerValue(options?.hintNoOrder).toUpperCase();
+
   const matchingDetails = tab.rows.filter(({ cells }) =>
     date && parseFlexibleWibDate(cells[cols.dateIdx]).wibDate === date &&
     normalizeName(cells[cols.storeIdx]) === store && normalizeName(cells[cols.buyerIdx]) === buyer &&
-    (cells[cols.qtyIdx] || '').split('+').reduce((sum, part) => sum + (Number(part.replace(/[^\d]/g, '')) || 0), 0) === Number(order.quantity)
+    readSheetQuantity(cells[cols.qtyIdx]) === Number(order.quantity)
   );
   const candidates = matchingDetails.filter(({ cells }) =>
     normalizeTargetLink(cells[cols.linkIdx] || '').canonicalUrl === target);
@@ -116,9 +139,122 @@ export function findAssignmentRow(tab: ParsedSheetTabResult, order: ExistingOrde
       }
     }
   }
-  throw new WorkerSheetConflict(matchingDetails.length
-    ? 'Ada pesanan serupa atau target berbeda. Baris spreadsheet belum bisa dipastikan.'
-    : 'Baris pesanan belum ditemukan di spreadsheet.');
+  if (matchingDetails.length > 0) {
+    throw new WorkerSheetConflict('Ada pesanan serupa atau target berbeda. Baris spreadsheet belum bisa dipastikan.');
+  }
+
+  // Tier B fallback: supports H±1 WIB midnight shifts, buyer parenthetical suffixes like "(3)",
+  // and unique exact-target+store+qty matches when exact same-day details found zero rows.
+  const withinWindow = (rowWibDate: string | null) => {
+    const diff = diffCalendarDays(rowWibDate, date);
+    return diff !== null && Math.abs(diff) <= 1;
+  };
+  const compatibleDetails = tab.rows.filter(({ cells }) =>
+    date && store && Number(order.quantity) > 0 &&
+    withinWindow(parseFlexibleWibDate(cells[cols.dateIdx]).wibDate) &&
+    normalizeName(cells[cols.storeIdx]) === store &&
+    isBuyerCompatible(cells[cols.buyerIdx], order.buyer_name) !== 'NONE' &&
+    readSheetQuantity(cells[cols.qtyIdx]) === Number(order.quantity)
+  );
+  const relaxedSameDetails = orders.filter(other => other.created_by !== '__DELETED__' &&
+    withinWindow(toWibDateString(other.created_at)) &&
+    normalizeName(other.store_name) === store &&
+    isBuyerCompatible(other.buyer_name, order.buyer_name) !== 'NONE' &&
+    Number(other.quantity) === Number(order.quantity));
+
+  if (compatibleDetails.length > 0) {
+    const relaxedCandidates = compatibleDetails.filter(({ cells }) =>
+      target && compareLinks(normalizeTargetLink(cells[cols.linkIdx] || ''), targetInfo) === 'EXACT'
+    );
+    const conflictingOrdersForRow = (rowBuyer: string) => orders.filter(other =>
+      other.id !== order.id && other.created_by !== '__DELETED__' &&
+      withinWindow(toWibDateString(other.created_at)) &&
+      normalizeName(other.store_name) === store &&
+      Number(other.quantity) === Number(order.quantity) &&
+      (isBuyerCompatible(other.buyer_name, order.buyer_name) !== 'NONE' ||
+       isBuyerCompatible(other.buyer_name, rowBuyer) !== 'NONE') &&
+      compareLinks(normalizeTargetLink(other.target_link), targetInfo) === 'EXACT'
+    );
+    const relaxedIdentified = relaxedCandidates.filter(({ cells }) =>
+      currentNo && cleanWorkerValue(cells[cols.noOrderIdx]).toUpperCase() === currentNo
+    );
+    if (target && relaxedIdentified.length === 1 &&
+        !conflictingOrdersForRow(relaxedIdentified[0].cells[cols.buyerIdx]).some(
+          other => cleanWorkerValue(other.work_order).toUpperCase() === currentNo
+        )) {
+      return { ...relaxedIdentified[0], cols };
+    }
+    if (target && relaxedCandidates.length === 1 &&
+        conflictingOrdersForRow(relaxedCandidates[0].cells[cols.buyerIdx]).length === 0) {
+      const sheetNumber = cleanWorkerValue(relaxedCandidates[0].cells[cols.noOrderIdx]).toUpperCase();
+      if (!currentNo || !sheetNumber || currentNo === sheetNumber) return { ...relaxedCandidates[0], cols };
+    }
+    if (target && relaxedCandidates.length > 1 && hintNo &&
+        !orders.some(other => other.id !== order.id && other.created_by !== '__DELETED__' &&
+          cleanWorkerValue(other.work_order).toUpperCase() === hintNo)) {
+      const hinted = relaxedCandidates.filter(({ cells }) =>
+        cleanWorkerValue(cells[cols.noOrderIdx]).toUpperCase() === hintNo
+      );
+      if (hinted.length === 1 && conflictingOrdersForRow(hinted[0].cells[cols.buyerIdx]).length === 0) {
+        return { ...hinted[0], cols };
+      }
+    }
+    if (store && buyer && Number(order.quantity) > 0) {
+      const exactNumber = compatibleDetails.filter(({ cells }) =>
+        currentNo && cleanWorkerValue(cells[cols.noOrderIdx]).toUpperCase() === currentNo);
+      const possible = exactNumber.length ? exactNumber : compatibleDetails;
+      if (possible.length === 1 && !normalizeTargetLink(possible[0].cells[cols.linkIdx] || '').canonicalUrl) {
+        const row = possible[0];
+        const sheetNumber = cleanWorkerValue(row.cells[cols.noOrderIdx]);
+        if ((!currentNo || !sheetNumber || sheetNumber.toUpperCase() === currentNo) &&
+            pickBlankTargetAssignmentOrder(relaxedSameDetails, sheetNumber)?.id === order.id) {
+          return { ...row, cols };
+        }
+      }
+    }
+    throw new WorkerSheetConflict('Ada pesanan serupa atau target berbeda. Baris spreadsheet belum bisa dipastikan.');
+  }
+
+  if (target && store && Number(order.quantity) > 0) {
+    const targetMatches = tab.rows.filter(({ cells }) =>
+      withinWindow(parseFlexibleWibDate(cells[cols.dateIdx]).wibDate) &&
+      normalizeName(cells[cols.storeIdx]) === store &&
+      readSheetQuantity(cells[cols.qtyIdx]) === Number(order.quantity) &&
+      compareLinks(normalizeTargetLink(cells[cols.linkIdx] || ''), targetInfo) === 'EXACT'
+    );
+    const sameTargetOrders = orders.filter(other => other.id !== order.id && other.created_by !== '__DELETED__' &&
+      withinWindow(toWibDateString(other.created_at)) &&
+      normalizeName(other.store_name) === store &&
+      Number(other.quantity) === Number(order.quantity) &&
+      compareLinks(normalizeTargetLink(other.target_link), targetInfo) === 'EXACT');
+    if (targetMatches.length === 1 && sameTargetOrders.length === 0) {
+      const sheetNumber = cleanWorkerValue(targetMatches[0].cells[cols.noOrderIdx]).toUpperCase();
+      if (!currentNo || !sheetNumber || currentNo === sheetNumber) return { ...targetMatches[0], cols };
+    }
+    if (targetMatches.length > 0) {
+      throw new WorkerSheetConflict('Ada pesanan serupa atau target berbeda. Baris spreadsheet belum bisa dipastikan.');
+    }
+  }
+
+  if (currentNo && store && Number(order.quantity) > 0 &&
+      !orders.some(other => other.id !== order.id && other.created_by !== '__DELETED__' &&
+        cleanWorkerValue(other.work_order).toUpperCase() === currentNo)) {
+    const byNo = tab.rows.filter(({ cells }) =>
+      withinWindow(parseFlexibleWibDate(cells[cols.dateIdx]).wibDate) &&
+      normalizeName(cells[cols.storeIdx]) === store &&
+      readSheetQuantity(cells[cols.qtyIdx]) === Number(order.quantity) &&
+      cleanWorkerValue(cells[cols.noOrderIdx]).toUpperCase() === currentNo
+    );
+    if (byNo.length === 1) {
+      const rowLink = normalizeTargetLink(byNo[0].cells[cols.linkIdx] || '');
+      if (target && rowLink.canonicalUrl && compareLinks(rowLink, targetInfo) === 'NONE') {
+        throw new WorkerSheetConflict('Ada pesanan serupa atau target berbeda. Baris spreadsheet belum bisa dipastikan.');
+      }
+      return { ...byNo[0], cols };
+    }
+  }
+
+  throw new WorkerSheetConflict('Baris pesanan belum ditemukan di spreadsheet.');
 }
 
 type AssignmentSnapshot = Map<string, { identity: string; worker: string; number: string }>;
@@ -180,15 +316,46 @@ export async function writePrivateAssignment(
   order: ExistingOrderRecord, orders: ExistingOrderRecord[], field: AssignmentField, value: string,
   baseline?: AssignmentSnapshot,
 ) {
-  const [tab] = await readPrivateWorkerSheets(order.order_type);
-  const source = sources().find(({ tabName }) => tabName === sourceTab(order.order_type));
-  if (!tab || !source) throw new Error('Spreadsheet bot belum dikonfigurasi.');
-  const { rowNumber, cells, cols } = findAssignmentRow(tab, order, orders);
+  const primaryTabName = sourceTab(order.order_type);
+  const [primaryTab] = await readPrivateWorkerSheets(order.order_type);
+  let matchedTab = primaryTab;
+  let source = sources().find(({ tabName }) => tabName === primaryTabName);
+  if (!matchedTab || !source) throw new Error('Spreadsheet bot belum dikonfigurasi.');
+
+  const hintNoOrder = field === 'work_order' ? cleanWorkerValue(value).toUpperCase() : undefined;
+  let located: ReturnType<typeof findAssignmentRow> | undefined;
+  try {
+    located = findAssignmentRow(matchedTab, order, orders, { hintNoOrder });
+  } catch (err) {
+    const canFallbackCrossTab =
+      err instanceof WorkerSheetConflict &&
+      err.message === 'Baris pesanan belum ditemukan di spreadsheet.' &&
+      sources().length > 1;
+    if (!canFallbackCrossTab) throw err;
+
+    const allTabs = await readPrivateWorkerSheets();
+    for (const candidateTab of allTabs) {
+      if (candidateTab.tabName === primaryTabName) continue;
+      try {
+        located = findAssignmentRow(candidateTab, order, orders, { hintNoOrder });
+        matchedTab = candidateTab;
+        source = sources().find(({ tabName }) => tabName === candidateTab.tabName);
+        break;
+      } catch (otherErr) {
+        if (otherErr instanceof WorkerSheetConflict && otherErr.message !== 'Baris pesanan belum ditemukan di spreadsheet.') {
+          throw otherErr;
+        }
+      }
+    }
+    if (!located || !source) throw err;
+  }
+
+  const { rowNumber, cells, cols } = located;
   const index = field === 'worker_id' ? cols.workerIdx : cols.noOrderIdx;
   const oldValue = cleanWorkerValue(cells[index]);
   const lastWorker = cleanWorkerValue(order.worker_id);
-  const recorded = baseline?.get(tab.tabName + ':' + rowNumber);
-  const latest = snapshotAssignments([{ ...tab, rows: [{ rowNumber, cells }] }]).get(tab.tabName + ':' + rowNumber);
+  const recorded = baseline?.get(matchedTab.tabName + ':' + rowNumber);
+  const latest = snapshotAssignments([{ ...matchedTab, rows: [{ rowNumber, cells }] }]).get(matchedTab.tabName + ':' + rowNumber);
   const knownHistoricalWorker = lastWorker && recorded?.identity === latest?.identity && recorded?.worker === digest(oldValue);
   if (oldValue === value) return;
   if (oldValue && (field === 'work_order' || (oldValue.toLowerCase() !== lastWorker.toLowerCase() && !knownHistoricalWorker))) {
@@ -203,11 +370,12 @@ export async function writePrivateAssignment(
   const check = await fetch(base + rowRange, { headers, signal: AbortSignal.timeout(12000) });
   if (!check.ok) throw new Error('Baris spreadsheet gagal dibaca ulang.');
   const live = (await check.json()).values?.[0]?.map(String) || [];
-  const trackedColumns = [cols.dateIdx, cols.storeIdx, cols.buyerIdx, cols.linkIdx, cols.qtyIdx, cols.workerIdx, cols.noOrderIdx];
+  const trackedColumns = [cols.dateIdx, cols.storeIdx, cols.buyerIdx, cols.linkIdx, cols.qtyIdx, cols.workerIdx, cols.noOrderIdx]
+    .filter(column => column >= 0);
   if (trackedColumns.some(column => (live[column] || '') !== (cells[column] || ''))) {
     throw new WorkerSheetConflict('Baris spreadsheet baru berubah. Muat ulang sebelum menyimpan.');
   }
-  const range = encodeURIComponent(`'KELOLADATA'!${String.fromCharCode(65 + index)}${rowNumber}`);
+  const range = encodeURIComponent(`'KELOLADATA'!${colLetter(index)}${rowNumber}`);
   const response = await fetch(base + range + '?valueInputOption=RAW&includeValuesInResponse=true', {
     method: 'PUT', headers, body: JSON.stringify({ values: [[value]] }), signal: AbortSignal.timeout(12000),
   });
@@ -216,3 +384,4 @@ export async function writePrivateAssignment(
     throw new Error('Spreadsheet belum mengonfirmasi perubahan.');
   }
 }
+

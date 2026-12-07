@@ -547,8 +547,13 @@ export function parseFlexibleWibDate(raw: any): {
     }
   }
 
-  // 4. DD/MM/YYYY or DD-MM-YYYY (Indonesian standard day-first)
-  const dmyMatch = s.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{2,4})(?:\s+(\d{1,2}):(\d{2})(?::(\d{2}))?)?/);
+  const normalizedDateInput = s.replace(
+    /^(?:senin|selasa|rabu|kamis|jumat|jum'at|sabtu|minggu|mon|tue|wed|thu|fri|sat|sun)[a-z]*,?\s+/i,
+    ''
+  );
+
+  // 4. DD/MM/YYYY, DD-MM-YYYY, or DD.MM.YYYY (Indonesian standard day-first)
+  const dmyMatch = normalizedDateInput.match(/^(\d{1,2})[\/.\-](\d{1,2})[\/.\-](\d{2,4})(?:\s+(\d{1,2})[:.](\d{2})(?:[:.](\d{2}))?)?/);
   if (dmyMatch) {
     const first = Number(dmyMatch[1]);
     const second = Number(dmyMatch[2]);
@@ -571,15 +576,16 @@ export function parseFlexibleWibDate(raw: any): {
     }
   }
 
-  // 5. Text month: e.g. "29 Nov 2026", "29 November 2026", "29 Nopember 2026 14:20"
-  const textMonthMatch = s
+  // 5. Text month: e.g. "29 Nov 2026", "2-Des-2026", "29 Nopember 2026 14:20"
+  const textMonthMatch = normalizedDateInput
     .replace(/,/g, ' ')
-    .match(/^(\d{1,2})\s+([a-zA-Z]+)\s+(\d{4})(?:\s+(\d{1,2})[:.](\d{2})(?:[:.](\d{2}))?)?/);
+    .match(/^(\d{1,2})[\s\-\/]+([a-zA-Z]+)[\s\-\/]+(\d{2,4})(?:\s+(\d{1,2})[:.](\d{2})(?:[:.](\d{2}))?)?/);
   if (textMonthMatch) {
     const day = Number(textMonthMatch[1]);
     const monthKey = textMonthMatch[2].toLowerCase();
     const month = MONTH_MAP[monthKey];
-    const year = Number(textMonthMatch[3]);
+    let year = Number(textMonthMatch[3]);
+    if (year < 100) year += 2000;
     if (month && day >= 1 && day <= 31) {
       const wibDate = `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
       const hh = String(Number(textMonthMatch[4] || 8)).padStart(2, '0');
@@ -607,6 +613,13 @@ export function diffCalendarDays(dateA: string | null, dateB: string | null): nu
   const b = Date.parse(`${dateB}T00:00:00Z`);
   if (Number.isNaN(a) || Number.isNaN(b)) return null;
   return Math.round((a - b) / 86400000);
+}
+
+export function shiftWibDate(wibDate: string | null | undefined, deltaDays: number): string | undefined {
+  if (!wibDate || !/^\d{4}-\d{2}-\d{2}$/.test(wibDate)) return undefined;
+  const ms = Date.parse(`${wibDate}T00:00:00Z`);
+  if (Number.isNaN(ms)) return undefined;
+  return new Date(ms + deltaDays * 86400000).toISOString().slice(0, 10);
 }
 
 export interface NormalizedLinkInfo {
@@ -1339,7 +1352,34 @@ export function normalizeName(s: string | null | undefined): string {
   return (s || '').trim().toLowerCase().replace(/[^a-z0-9]+/g, '');
 }
 
-function compareLinks(a: NormalizedLinkInfo, b: NormalizedLinkInfo): 'EXACT' | 'SIMILAR' | 'NONE' {
+export function normalizeBuyerBase(s: string | null | undefined): string {
+  let cleaned = (s || '').trim();
+  while (/\([^)]*\)\s*$/.test(cleaned)) {
+    cleaned = cleaned.replace(/\s*\([^)]*\)\s*$/, '').trim();
+  }
+  return normalizeName(cleaned);
+}
+
+export function isBuyerCompatible(a: string | null | undefined, b: string | null | undefined): 'EXACT' | 'BASE' | 'NONE' {
+  const normA = normalizeName(a);
+  const normB = normalizeName(b);
+  if (normA && normA === normB) return 'EXACT';
+  const baseA = normalizeBuyerBase(a);
+  const baseB = normalizeBuyerBase(b);
+  if (!baseA || baseA !== baseB) return 'NONE';
+  const numTagA = (a || '').trim().match(/\((\d+)\)\s*$/)?.[1];
+  const numTagB = (b || '').trim().match(/\((\d+)\)\s*$/)?.[1];
+  if (numTagA && numTagB && numTagA !== numTagB) return 'NONE';
+  return 'BASE';
+}
+
+export function readSheetQuantity(raw: string | null | undefined): number {
+  return String(raw || '')
+    .split('+')
+    .reduce((sum, part) => sum + (parseInt(part.replace(/[^\d]/g, ''), 10) || 0), 0);
+}
+
+export function compareLinks(a: NormalizedLinkInfo, b: NormalizedLinkInfo): 'EXACT' | 'SIMILAR' | 'NONE' {
   if (!a.canonicalUrl || !b.canonicalUrl) return 'NONE';
   if (a.canonicalUrl === b.canonicalUrl) return 'EXACT';
   if (
@@ -2200,6 +2240,7 @@ function scoreBotSheetMatch(params: {
   sheetQty: number;
   normSheetStore: string;
   normSheetBuyer: string;
+  rawSheetBuyer?: string;
   sheetOrderType: 'REPORT_ALL_SOSMED' | 'SPAM_WA';
   ex: {
     order: ExistingOrderRecord;
@@ -2217,6 +2258,7 @@ function scoreBotSheetMatch(params: {
     sheetQty,
     normSheetStore,
     normSheetBuyer,
+    rawSheetBuyer,
     sheetOrderType,
     ex,
   } = params;
@@ -2228,7 +2270,10 @@ function scoreBotSheetMatch(params: {
   const absDiff = dayDiff === null ? 999 : Math.abs(dayDiff);
   const sameQty = sheetQty > 0 && Number(ex.order.quantity) === sheetQty;
   const sameStore = Boolean(normSheetStore && ex.normStore && normSheetStore === ex.normStore);
-  const sameBuyer = Boolean(normSheetBuyer && ex.normBuyer && normSheetBuyer === ex.normBuyer);
+  const buyerCmp = rawSheetBuyer !== undefined
+    ? isBuyerCompatible(rawSheetBuyer, ex.order.buyer_name)
+    : (Boolean(normSheetBuyer && ex.normBuyer && normSheetBuyer === ex.normBuyer) ? 'EXACT' : 'NONE');
+  const sameBuyer = buyerCmp !== 'NONE';
   const sameOrderType = (ex.order.order_type || 'REPORT_ALL_SOSMED') === sheetOrderType;
 
   // Hard date window unless work_order already matches identically
@@ -2268,9 +2313,12 @@ function scoreBotSheetMatch(params: {
     score += 12;
     reasons.push('Store sama');
   }
-  if (sameBuyer) {
+  if (buyerCmp === 'EXACT') {
     score += 15;
     reasons.push('Pembeli sama');
+  } else if (buyerCmp === 'BASE') {
+    score += 12;
+    reasons.push('Pembeli cocok (tanpa akhiran)');
   }
   if (sameOrderType) {
     score += 5;
@@ -2419,7 +2467,10 @@ export async function syncWorkersFromBotSheets(
     }
   }
 
-  const existingOrders = await adapter.fetchExistingOrders(params.strictSheetRows ? minWibDate : undefined);
+  const fetchFromWib = params.strictSheetRows && minWibDate
+    ? (shiftWibDate(minWibDate, -1) || minWibDate)
+    : undefined;
+  const existingOrders = await adapter.fetchExistingOrders(fetchFromWib);
   const activeOrders = params.strictSheetRows ? existingOrders.filter(order => order.created_by !== '__DELETED__') : existingOrders;
   const indexedOrders = activeOrders.map((order) => ({
     order,
@@ -2433,6 +2484,10 @@ export async function syncWorkersFromBotSheets(
     JSON.stringify([type, date, qty, store, buyer, link]);
   const strictOrders = new Map<string, typeof indexedOrders>();
   const strictDetails = new Map<string, typeof indexedOrders>();
+  const exactSheetIdentities = new Set<string>();
+  const fallbackSheetCounts = new Map<string, number>();
+  const fallbackSignature = (qty: number, store: string, link: string, buyerBase: string) =>
+    JSON.stringify([qty, store, link || buyerBase]);
   if (params.strictSheetRows) {
     for (const item of indexedOrders) {
       const key = strictKey(item.order.order_type, item.wibDate, Number(item.order.quantity),
@@ -2445,6 +2500,24 @@ export async function syncWorkersFromBotSheets(
       const matches = strictDetails.get(detailKey) || [];
       matches.push(item);
       strictDetails.set(detailKey, matches);
+    }
+    for (const tab of tabs) {
+      const cols = detectColumns(tab.headers);
+      const isSpamTab = tab.tabName.toUpperCase().includes('SPAM') || tab.tabName.toUpperCase().includes('WHATSAPP');
+      const tabType = isSpamTab ? 'SPAM_WA' : 'REPORT_ALL_SOSMED';
+      for (const row of tab.rows) {
+        const wDate = parseFlexibleWibDate(row.cells[cols.dateIdx]).wibDate;
+        const qVal = readSheetQuantity(row.cells[cols.qtyIdx] || '');
+        const sNorm = normalizeName(row.cells[cols.storeIdx]);
+        const bNorm = normalizeName(row.cells[cols.buyerIdx]);
+        const lNorm = normalizeTargetLink(row.cells[cols.linkIdx] || '').canonicalUrl;
+        const rowIdKey = strictKey(tabType, wDate, qVal, sNorm, bNorm, lNorm);
+        exactSheetIdentities.add(rowIdKey);
+        if (!strictOrders.has(rowIdKey) && sNorm && qVal > 0 && (lNorm || normalizeBuyerBase(row.cells[cols.buyerIdx]))) {
+          const fbKey = fallbackSignature(qVal, sNorm, lNorm, normalizeBuyerBase(row.cells[cols.buyerIdx]));
+          fallbackSheetCounts.set(fbKey, (fallbackSheetCounts.get(fbKey) || 0) + 1);
+        }
+      }
     }
   }
 
@@ -2470,12 +2543,10 @@ export async function syncWorkersFromBotSheets(
     tabsRead.push(tab.tabName);
     const cols = detectColumns(tab.headers);
     const isSpamTab = tab.tabName.toUpperCase().includes('SPAM') || tab.tabName.toUpperCase().includes('WHATSAPP');
-    const readStrictQuantity = (value: string) =>
-      value.split('+').reduce((sum, part) => sum + (parseInt(part.replace(/[^\d]/g, ''), 10) || 0), 0);
     const sheetIdentity = (cells: string[]) => strictKey(
       isSpamTab ? 'SPAM_WA' : 'REPORT_ALL_SOSMED',
       parseFlexibleWibDate(cells[cols.dateIdx]).wibDate,
-      readStrictQuantity(cells[cols.qtyIdx] || ''),
+      readSheetQuantity(cells[cols.qtyIdx] || ''),
       normalizeName(cells[cols.storeIdx]), normalizeName(cells[cols.buyerIdx]),
       normalizeTargetLink(cells[cols.linkIdx] || '').canonicalUrl
     );
@@ -2528,7 +2599,7 @@ export async function syncWorkersFromBotSheets(
 
       const qtyRaw = getCell(cols.qtyIdx);
       const quantity = params.strictSheetRows
-        ? readStrictQuantity(qtyRaw)
+        ? readSheetQuantity(qtyRaw)
         : parseInt(qtyRaw.replace(/[^\d]/g, ''), 10) || 1;
       const linkInfo = normalizeTargetLink(targetLink);
       const normSheetStore = normalizeName(storeName);
@@ -2558,31 +2629,82 @@ export async function syncWorkersFromBotSheets(
       const orderCandidates = params.strictSheetRows
         ? isBlankTarget ? sameDetails.filter(item => item.order.id === blankTargetMatch?.id) : strictOrders.get(identity) || []
         : indexedOrders;
-      for (const ex of orderCandidates) {
-        if (usedOrderIds.has(ex.order.id)) continue;
-        if (params.strictSheetRows) {
+      let usedStrictFallback = false;
+      if (params.strictSheetRows && orderCandidates.length === 0 && !isBlankTarget && normSheetStore && quantity > 0) {
+        const fbSig = fallbackSignature(quantity, normSheetStore, linkInfo.canonicalUrl, normalizeBuyerBase(buyerName));
+        const repeatedFb = (fallbackSheetCounts.get(fbSig) || 0) > 1;
+        const fallbackMatches: Array<{ ex: typeof indexedOrders[number]; score: number; reason: string }> = [];
+        for (const ex of indexedOrders) {
+          if (usedOrderIds.has(ex.order.id)) continue;
+          const exExactKey = strictKey(
+            ex.order.order_type, ex.wibDate, Number(ex.order.quantity),
+            ex.normStore, ex.normBuyer, ex.linkInfo.canonicalUrl
+          );
+          if (exactSheetIdentities.has(exExactKey)) continue;
+          if (ex.normStore !== normSheetStore || Number(ex.order.quantity) !== quantity) continue;
+          const dayDiff = diffCalendarDays(wibDate, ex.wibDate);
+          const absDiff = dayDiff === null ? 999 : Math.abs(dayDiff);
+          if (absDiff > 1) continue;
           const knownNo = cleanWorkerValue(ex.order.work_order);
           const sameNo = Boolean(sheetOrderNo && knownNo.toUpperCase() === sheetOrderNo.toUpperCase());
-          if ((knownNo && sheetOrderNo && !sameNo && !changedFields?.number) ||
-              (!sameNo && !linkInfo.canonicalUrl && !blankTargetMatch)) continue;
-          candidates.push({ ex, score: sameNo ? 2 : 1, reason: sameNo ? 'No Order dan baris spreadsheet cocok' : 'Tanggal WIB, target, toko, klien, dan jumlah cocok' });
+          if (knownNo && sheetOrderNo && !sameNo && !changedFields?.number) continue;
+          const linkCmp = compareLinks(linkInfo, ex.linkInfo);
+          const bothHaveTargets = Boolean(linkInfo.canonicalUrl && ex.linkInfo.canonicalUrl);
+          if (bothHaveTargets && linkCmp !== 'EXACT') continue;
+          const buyerCmp = isBuyerCompatible(buyerName, ex.order.buyer_name);
+          const qualifies =
+            (sameNo && (!bothHaveTargets || linkCmp === 'EXACT')) ||
+            (!knownNo && bothHaveTargets && linkCmp === 'EXACT' && (buyerCmp !== 'NONE' || !ex.order.id.startsWith('shp-bot-'))) ||
+            (!knownNo && !linkInfo.canonicalUrl && !ex.linkInfo.canonicalUrl && buyerCmp !== 'NONE' && !ex.order.id.startsWith('shp-bot-'));
+          if (qualifies) {
+            fallbackMatches.push({
+              ex,
+              score: sameNo ? 2 : 1,
+              reason: sameNo
+                ? 'No Order dan detail pesanan cocok (H±1/tab silang)'
+                : 'Target, toko, jumlah, dan tanggal H±1 WIB cocok',
+            });
+          }
+        }
+        const topFbScore = fallbackMatches.reduce((m, c) => Math.max(m, c.score), 0);
+        const topFbCount = fallbackMatches.filter((c) => c.score === topFbScore).length;
+        if (fallbackMatches.length > 0 && (topFbCount > 1 || (topFbScore === 1 && repeatedFb))) {
+          ambiguousCount++;
           continue;
         }
-        if (minWibDate && ex.wibDate && ex.wibDate < minWibDate && !(sheetOrderNo && ex.normWorkOrder === sheetOrderNo.toUpperCase())) {
-          continue;
+        if (fallbackMatches.length === 1) {
+          usedStrictFallback = true;
+          candidates.push(...fallbackMatches);
         }
-        const scored = scoreBotSheetMatch({
-          sheetOrderNo,
-          sheetWibDate: wibDate,
-          sheetLinkInfo: linkInfo,
-          sheetQty: quantity,
-          normSheetStore,
-          normSheetBuyer,
-          sheetOrderType,
-          ex,
-        });
-        if (scored.score > 0) {
-          candidates.push({ ex, score: scored.score, reason: scored.reason });
+      }
+      if (!usedStrictFallback) {
+        for (const ex of orderCandidates) {
+          if (usedOrderIds.has(ex.order.id)) continue;
+          if (params.strictSheetRows) {
+            const knownNo = cleanWorkerValue(ex.order.work_order);
+            const sameNo = Boolean(sheetOrderNo && knownNo.toUpperCase() === sheetOrderNo.toUpperCase());
+            if ((knownNo && sheetOrderNo && !sameNo && !changedFields?.number) ||
+                (!sameNo && !linkInfo.canonicalUrl && !blankTargetMatch)) continue;
+            candidates.push({ ex, score: sameNo ? 2 : 1, reason: sameNo ? 'No Order dan baris spreadsheet cocok' : 'Tanggal WIB, target, toko, klien, dan jumlah cocok' });
+            continue;
+          }
+          if (minWibDate && ex.wibDate && ex.wibDate < minWibDate && !(sheetOrderNo && ex.normWorkOrder === sheetOrderNo.toUpperCase())) {
+            continue;
+          }
+          const scored = scoreBotSheetMatch({
+            sheetOrderNo,
+            sheetWibDate: wibDate,
+            sheetLinkInfo: linkInfo,
+            sheetQty: quantity,
+            normSheetStore,
+            normSheetBuyer,
+            rawSheetBuyer: buyerName,
+            sheetOrderType,
+            ex,
+          });
+          if (scored.score > 0) {
+            candidates.push({ ex, score: scored.score, reason: scored.reason });
+          }
         }
       }
 
