@@ -46,6 +46,7 @@ import {
   buildFormattedShopeeText,
   SpreadsheetTabPreference,
 } from './server/reportSosmedImport';
+import { createSupabaseWebOrderAdapter, createWebOrdersStore } from './server/webOrdersStore';
 
 const DEFAULT_SUPABASE_URL = 'https://bqzeriisoekksdkceciy.supabase.co';
 const DEFAULT_SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImJxemVyaWlzb2Vra3Nka2NlY2l5Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTAwNzA0MTksImV4cCI6MjEwNTY0NjQxOX0.B697OaqSHOgp5Lrrme9HoZC2TmKLnonhVgW0uPjTWmg';
@@ -784,7 +785,42 @@ async function saveWorkerSheetConfig(patch: Partial<WorkerSheetConfig>): Promise
   return next;
 }
 
+const CATALOG_CACHE_TTL_MS = 60000;
+let cachedCatalogProducts: { timestamp: number; data: Product[] } | null = null;
+
+async function loadCatalogProducts(forceRefresh = false): Promise<Product[]> {
+  const now = Date.now();
+  if (!forceRefresh && cachedCatalogProducts && now - cachedCatalogProducts.timestamp < CATALOG_CACHE_TTL_MS) {
+    return cachedCatalogProducts.data;
+  }
+
+  try {
+    const { data: pubData } = serverCatalogSupabase.storage
+      .from(CATALOG_BUCKET_NAME)
+      .getPublicUrl(CATALOG_MANIFEST_FILE);
+    if (pubData?.publicUrl) {
+      const resp = await fetch(`${pubData.publicUrl}?t=${Date.now()}`);
+      if (resp.ok) {
+        const cloudProducts = await resp.json();
+        if (Array.isArray(cloudProducts) && cloudProducts.length > 0) {
+          const db = readDatabase();
+          db.products = cloudProducts;
+          writeDatabase(db);
+          cachedCatalogProducts = { timestamp: Date.now(), data: cloudProducts };
+          return cloudProducts;
+        }
+      }
+    }
+  } catch {}
+
+  const db = readDatabase();
+  const localProducts = Array.isArray(db.products) && db.products.length > 0 ? db.products : INITIAL_PRODUCTS;
+  cachedCatalogProducts = { timestamp: Date.now(), data: localProducts };
+  return localProducts;
+}
+
 async function syncServerProductsToCatalogSupabase(products: Product[]) {
+  cachedCatalogProducts = { timestamp: Date.now(), data: products };
   try {
     await serverCatalogSupabase.storage
       .from(CATALOG_BUCKET_NAME)
@@ -802,26 +838,8 @@ async function syncServerProductsToCatalogSupabase(products: Product[]) {
 }
 
 app.get('/api/products', async (req, res) => {
-  try {
-    const { data: pubData } = serverCatalogSupabase.storage
-      .from(CATALOG_BUCKET_NAME)
-      .getPublicUrl(CATALOG_MANIFEST_FILE);
-    if (pubData?.publicUrl) {
-      const resp = await fetch(`${pubData.publicUrl}?t=${Date.now()}`);
-      if (resp.ok) {
-        const cloudProducts = await resp.json();
-        if (Array.isArray(cloudProducts) && cloudProducts.length > 0) {
-          const db = readDatabase();
-          db.products = cloudProducts;
-          writeDatabase(db);
-          return res.json(cloudProducts);
-        }
-      }
-    }
-  } catch {}
-
-  const db = readDatabase();
-  res.json(db.products || INITIAL_PRODUCTS);
+  const products = await loadCatalogProducts(req.query.refresh === 'true');
+  res.json(products);
 });
 
 app.post('/api/products', requireAuth, async (req, res) => {
@@ -960,88 +978,56 @@ app.put('/api/hero-stats', requireAuth, async (req, res) => {
   res.json(updated);
 });
 
-// 2. ORDERS API (Managed locally via db.json)
-app.get('/api/orders', requireAuth, async (req, res) => {
-  const db = readDatabase();
-  const deletedOrders = db.deleted_orders || [];
+// 2. ORDERS API (Synced with Supabase private storage gm-agency-sync, orders table if present, & local db.json)
+const webOrdersStore = createWebOrdersStore(
+  createSupabaseWebOrderAdapter({
+    readDatabase,
+    writeDatabase,
+  })
+);
 
-  const sortedOrders = [...(db.orders || [])]
-    .filter((o: Order) => o.created_by !== '__DELETED__' && !deletedOrders.includes(o.id) && !isDummyOrder(o))
-    .sort((a: Order, b: Order) => 
-      new Date(b.created_at).getTime() - new Date(a.created_at).getTime()
-    );
-  res.json(sortedOrders);
+app.get('/api/orders', requireAuth, async (req, res) => {
+  try {
+    const sortedOrders = await webOrdersStore.listOrders();
+    res.json(sortedOrders);
+  } catch (err: any) {
+    console.error('Failed to fetch web orders:', err);
+    res.status(500).json({ error: err?.message || 'Gagal memuat daftar pesanan web.' });
+  }
 });
 
 app.post('/api/orders', async (req, res) => {
-  const { product_id, buyer_name, phone_number, notes, target_link, target_spam_phone, quantity } = req.body;
-  const db = readDatabase();
+  try {
+    const { buyer_name, phone_number, target_link, target_spam_phone, quantity } = req.body || {};
+    if (!String(buyer_name || '').trim() || !String(phone_number || '').trim()) {
+      return res.status(400).json({ error: 'Nama lengkap dan nomor WhatsApp wajib diisi.' });
+    }
+    if (Number(quantity) < 1) {
+      return res.status(400).json({ error: 'Jumlah pesanan minimal 1.' });
+    }
 
-  let productPrice = 0;
-  let productName = 'Produk';
-
-  const product = (db.products || INITIAL_PRODUCTS).find((p: Product) => p.id === product_id);
-  if (product) {
-    productPrice = product.price;
-    productName = product.name;
+    const catalogProducts = await loadCatalogProducts();
+    const { order } = await webOrdersStore.createOrder(req.body, catalogProducts, {
+      allowCustomStatus: false,
+    });
+    res.status(201).json(order);
+  } catch (err: any) {
+    console.error('Failed to create web order:', err);
+    res.status(500).json({ error: err?.message || 'Gagal menyimpan pesanan web.' });
   }
-
-  const qty = Number(quantity) || 1;
-  const totalPrice = productPrice * qty;
-  const orderId = req.body.id || ('ord-' + Date.now().toString().slice(-6));
-
-  const newOrder: Order = {
-    id: orderId,
-    product_id: sanitizeText(product_id || '', 100),
-    product_name: sanitizeText(productName, 150),
-    buyer_name: sanitizeText(buyer_name || '', 150),
-    phone_number: sanitizeText(phone_number || '', 50),
-    notes: sanitizeText(notes || '', 1000),
-    target_link: sanitizeText(target_link || '', 1000),
-    target_spam_phone: sanitizeText(target_spam_phone || '', 50),
-    quantity: Math.max(1, Math.min(qty, 100000)),
-    total_price: Math.max(0, totalPrice),
-    payment_status: req.body.payment_status === 'PAID' ? 'PAID' : 'PENDING',
-    created_at: req.body.created_at || new Date().toISOString()
-  };
-
-  if (!db.orders) db.orders = [];
-  db.orders.push(newOrder);
-  writeDatabase(db);
-  res.status(201).json(newOrder);
 });
 
 app.put('/api/orders/:id', requireAuth, async (req, res) => {
   const { id } = req.params;
-  const db = readDatabase();
-  const index = (db.orders || []).findIndex((o: Order) => o.id === id);
-
-  if (index !== -1) {
-    db.orders[index] = {
-      ...db.orders[index],
-      payment_status: (req.body.payment_status as PaymentStatus) || db.orders[index].payment_status,
-      buyer_name: req.body.buyer_name || db.orders[index].buyer_name,
-      phone_number: req.body.phone_number || db.orders[index].phone_number,
-      notes: req.body.notes !== undefined ? req.body.notes : db.orders[index].notes,
-      target_link: req.body.target_link !== undefined ? req.body.target_link : db.orders[index].target_link,
-      target_spam_phone: req.body.target_spam_phone !== undefined ? req.body.target_spam_phone : db.orders[index].target_spam_phone,
-      quantity: req.body.quantity !== undefined ? Number(req.body.quantity) : db.orders[index].quantity,
-      total_price: req.body.total_price !== undefined ? Number(req.body.total_price) : db.orders[index].total_price,
-      worker_id: req.body.worker_id !== undefined ? req.body.worker_id : db.orders[index].worker_id,
-      worker_status: req.body.worker_status !== undefined ? req.body.worker_status : db.orders[index].worker_status,
-      worker_proof_url: req.body.worker_proof_url !== undefined ? req.body.worker_proof_url : db.orders[index].worker_proof_url,
-    };
-    writeDatabase(db);
-    res.json(db.orders[index]);
-  } else {
-    const newEntry = {
-      id,
-      ...req.body
-    };
-    if (!db.orders) db.orders = [];
-    db.orders.push(newEntry);
-    writeDatabase(db);
-    res.json(newEntry);
+  if (!id || typeof id !== 'string' || !id.trim() || id === 'undefined' || id === 'null') {
+    return res.status(400).json({ error: 'Invalid ID' });
+  }
+  try {
+    const updated = await webOrdersStore.updateOrder(id, req.body || {});
+    res.json(updated);
+  } catch (err: any) {
+    console.error('Failed to update web order:', err);
+    res.status(500).json({ error: err?.message || 'Gagal memperbarui pesanan web.' });
   }
 });
 
@@ -1050,18 +1036,13 @@ app.delete('/api/orders/:id', requireAuth, async (req, res) => {
   if (!id || typeof id !== 'string' || !id.trim() || id === 'undefined' || id === 'null') {
     return res.status(400).json({ error: 'Invalid ID' });
   }
-  const cleanId = id.trim();
-  const db = readDatabase();
-  
-  if (!db.deleted_orders) db.deleted_orders = [];
-  if (!db.deleted_orders.includes(cleanId)) {
-    db.deleted_orders.push(cleanId);
+  try {
+    await webOrdersStore.deleteOrder(id);
+    res.json({ success: true, message: 'Order deleted and blacklisted' });
+  } catch (err: any) {
+    console.error('Failed to delete web order:', err);
+    res.status(500).json({ error: err?.message || 'Gagal menghapus pesanan web.' });
   }
-
-  db.orders = (db.orders || []).filter((o: Order) => o.id !== cleanId);
-  writeDatabase(db);
-
-  res.json({ success: true, message: 'Order deleted and blacklisted' });
 });
 
 // --- SHOPEE ORDERS API ---
@@ -1685,95 +1666,43 @@ app.delete('/api/report_maps/:id', requireAuth, async (req, res) => {
 
 // 3. FINANCIAL & STATS DASHBOARD API
 app.get('/api/dashboard/stats', requireAuth, async (req, res) => {
-  const db = readDatabase();
-  const deletedOrders = db.deleted_orders || [];
+  try {
+    const orders = await webOrdersStore.listOrders();
+    const totalOrders = orders.length;
+    const totalRevenue = orders
+      .filter((o: Order) => o.payment_status === 'PAID')
+      .reduce((sum: number, o: Order) => sum + Number(o.total_price || 0), 0);
 
-  if (supabase && !serverSupabaseFailed) {
-    try {
-      const productsData = await fetchAllSupabaseRows(supabase, 'products', 'created_at', true);
-      const ordersData = await fetchAllSupabaseRows(supabase, 'orders', 'created_at', false);
+    const pendingOrders = orders.filter((o: Order) => o.payment_status === 'PENDING').length;
+    const completedOrders = orders.filter((o: Order) => o.payment_status === 'PAID').length;
 
-      if (ordersData && productsData) {
-        const rawOrders = ordersData as Order[];
-        const orders = rawOrders.filter((o: Order) => o.created_by !== '__DELETED__' && !deletedOrders.includes(o.id) && !isDummyOrder(o));
+    const revenueMap: Record<string, number> = {};
+    orders
+      .filter((o: Order) => o.payment_status === 'PAID')
+      .forEach((o: Order) => {
+        revenueMap[o.product_name] = (revenueMap[o.product_name] || 0) + Number(o.total_price || 0);
+      });
 
-        const totalOrders = orders.length;
-        const totalRevenue = orders
-          .filter((o: Order) => o.payment_status === 'PAID')
-          .reduce((sum: number, o: Order) => sum + Number(o.total_price), 0);
+    const revenueByProduct = Object.entries(revenueMap).map(([name, value]) => ({
+      name,
+      value
+    }));
 
-        const pendingOrders = orders.filter((o: Order) => o.payment_status === 'PENDING').length;
-        const completedOrders = orders.filter((o: Order) => o.payment_status === 'PAID').length;
+    const recentOrders = [...orders]
+      .sort((a: Order, b: Order) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime())
+      .slice(0, 10);
 
-        // Revenue by product mapping
-        const revenueMap: Record<string, number> = {};
-        orders
-          .filter((o: Order) => o.payment_status === 'PAID')
-          .forEach((o: Order) => {
-            revenueMap[o.product_name] = (revenueMap[o.product_name] || 0) + Number(o.total_price);
-          });
-
-        const revenueByProduct = Object.entries(revenueMap).map(([name, value]) => ({
-          name,
-          value
-        }));
-
-        const recentOrders = [...orders]
-          .sort((a: Order, b: Order) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime())
-          .slice(0, 10);
-
-        return res.json({
-          totalOrders,
-          totalRevenue,
-          pendingOrders,
-          completedOrders,
-          revenueByProduct,
-          recentOrders
-        });
-      }
-    } catch (err) {
-      if (isSupabaseQuotaError(err)) {
-        serverSupabaseFailed = true;
-      }
-    }
-  }
-
-  const rawOrders = db.orders as Order[];
-  const orders = rawOrders.filter((o: Order) => o.created_by !== '__DELETED__' && !deletedOrders.includes(o.id) && !isDummyOrder(o));
-
-  const totalOrders = orders.length;
-  const totalRevenue = orders
-    .filter((o: Order) => o.payment_status === 'PAID')
-    .reduce((sum: number, o: Order) => sum + o.total_price, 0);
-
-  const pendingOrders = orders.filter((o: Order) => o.payment_status === 'PENDING').length;
-  const completedOrders = orders.filter((o: Order) => o.payment_status === 'PAID').length;
-
-  // Revenue by product mapping
-  const revenueMap: Record<string, number> = {};
-  orders
-    .filter((o: Order) => o.payment_status === 'PAID')
-    .forEach((o: Order) => {
-      revenueMap[o.product_name] = (revenueMap[o.product_name] || 0) + o.total_price;
+    res.json({
+      totalOrders,
+      totalRevenue,
+      pendingOrders,
+      completedOrders,
+      revenueByProduct,
+      recentOrders
     });
-
-  const revenueByProduct = Object.entries(revenueMap).map(([name, value]) => ({
-    name,
-    value
-  }));
-
-  const recentOrders = [...orders]
-    .sort((a: Order, b: Order) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime())
-    .slice(0, 10);
-
-  res.json({
-    totalOrders,
-    totalRevenue,
-    pendingOrders,
-    completedOrders,
-    revenueByProduct,
-    recentOrders
-  });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || 'Gagal menghitung statistik pesanan web.' });
+  }
 });
 
 // 4. TRANSLATION API (GEMINI)
@@ -1937,18 +1866,7 @@ app.get('/api/sheets/export-csv', requireAuth, async (req, res) => {
     }
 
     if (type === 'orders') {
-      let data: any[] = [];
-      if (supabase && !serverSupabaseFailed) {
-        try {
-          const sData = await fetchAllSupabaseRows(supabase, 'orders', 'created_at', false, true, 50000);
-          if (sData && sData.length > 0) data = sData;
-        } catch (e) {
-          if (isSupabaseQuotaError(e)) serverSupabaseFailed = true;
-        }
-      }
-      if (data.length === 0) data = db.orders || [];
-
-      const filtered = data.filter((o: any) => o.created_by !== '__DELETED__' && !deletedOrders.includes(o.id) && !isDummyOrder(o));
+      const filtered = await webOrdersStore.listOrders();
       const headers = ['row_id', 'TANGGAL', 'PEMBELI', 'NO WA', 'LAYANAN', 'LINK TARGET', 'TOTAL HARGA', 'STATUS BAYAR', 'CATATAN'];
       const csvRows = [headers.join(',')];
 
@@ -3175,6 +3093,9 @@ async function startServer() {
 
   const server = app.listen(PORT, HOST, () => {
     console.log(`GM AGENCY Server listening on http://${HOST}:${PORT}`);
+    void webOrdersStore.listOrders().catch((err) => {
+      console.warn('[WebOrders] Startup cloud sync warning:', err?.message || err);
+    });
     if (process.env.NODE_ENV === 'production' && hasPrivateWorkerSheets()) {
       const syncWorkers = () => {
         void getWorkerAutoSync().catch(error => console.warn('Background worker sync warning:', error?.message || error));

@@ -90,7 +90,13 @@ export default function CheckoutModal({ product, currentLang, onClose, onSuccess
       onSuccess(result);
     } catch (err: any) {
       console.error(err);
-      setErrorMsg(currentLang === 'id' ? 'Gagal menyimpan pesanan. Silakan coba lagi.' : 'Failed to place order. Please try again.');
+      const serverMsg = typeof err?.message === 'string' && err.message.trim() ? err.message.trim() : '';
+      setErrorMsg(
+        serverMsg ||
+          (currentLang === 'id'
+            ? 'Gagal menyimpan pesanan ke server. Silakan coba lagi.'
+            : 'Failed to save order to server. Please try again.')
+      );
     } finally {
       setIsSubmitting(false);
     }

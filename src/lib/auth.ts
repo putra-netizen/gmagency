@@ -356,6 +356,18 @@ export function updateStoredAccessToken(token: string) {
   }
 }
 
+export async function getFreshAuthHeaders(): Promise<Record<string, string>> {
+  try {
+    const { data } = await supabase.auth.getSession();
+    const token = data?.session?.access_token;
+    if (token) {
+      updateStoredAccessToken(token);
+      return { Authorization: `Bearer ${token}` };
+    }
+  } catch {}
+  return getAuthHeaders();
+}
+
 export async function requestWithCurrentSession(path: string, init: RequestInit): Promise<Response> {
   const { data, error } = await supabase.auth.getSession();
   if (error) throw new Error('Sesi login tidak bisa diperiksa. Coba masuk lagi.');
@@ -363,6 +375,7 @@ export async function requestWithCurrentSession(path: string, init: RequestInit)
   const token = session?.access_token;
   if (!token) throw new Error('Sesi login berakhir. Masuk lagi untuk menyimpan.');
 
+  updateStoredAccessToken(token);
   const send = (accessToken: string) => {
     const headers = new Headers(init.headers);
     headers.set('Authorization', 'Bearer ' + accessToken);
@@ -374,7 +387,24 @@ export async function requestWithCurrentSession(path: string, init: RequestInit)
   const refreshed = await supabase.auth.refreshSession();
   const newToken = refreshed.data.session?.access_token;
   if (!newToken || newToken === token || refreshed.data.session?.user.id !== session?.user.id) return response;
+  updateStoredAccessToken(newToken);
   return send(newToken);
+}
+
+export async function requestWithSessionFallback(path: string, init: RequestInit = {}): Promise<Response> {
+  try {
+    const { data } = await supabase.auth.getSession();
+    if (data?.session?.access_token) {
+      return await requestWithCurrentSession(path, init);
+    }
+  } catch {}
+
+  const headers = new Headers(init.headers);
+  const storedHeaders = getAuthHeaders();
+  if (storedHeaders.Authorization && !headers.has('Authorization')) {
+    headers.set('Authorization', storedHeaders.Authorization);
+  }
+  return fetch(path, { ...init, headers });
 }
 
 export function saveAuthSession(token: string, user: AuthUser, rememberMe: boolean = true) {

@@ -8,6 +8,49 @@
 -- ==============================================================================
 
 -- ------------------------------------------------------------------------------
+-- 0. TABEL: orders (Pesanan Checkout Web Pelanggan)
+-- ------------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS public.orders (
+  id text PRIMARY KEY,
+  product_id text NOT NULL DEFAULT '',
+  product_name text NOT NULL DEFAULT '',
+  buyer_name text NOT NULL DEFAULT '',
+  phone_number text NOT NULL DEFAULT '',
+  notes text DEFAULT '',
+  target_link text DEFAULT '',
+  target_spam_phone text DEFAULT '',
+  quantity integer NOT NULL DEFAULT 1,
+  total_price numeric NOT NULL DEFAULT 0,
+  payment_status text CHECK (payment_status IN ('PENDING', 'PAID', 'FAILED')) DEFAULT 'PENDING',
+  worker_id text,
+  worker_status text CHECK (worker_status IN ('unassigned', 'taken', 'done')) DEFAULT 'unassigned',
+  worker_proof_url text,
+  created_by text DEFAULT '',
+  created_at timestamptz DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS idx_orders_created_at ON public.orders (created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_orders_payment_status ON public.orders (payment_status);
+
+ALTER TABLE public.orders ENABLE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS "Allow public insert on orders" ON public.orders;
+CREATE POLICY "Allow public insert on orders" ON public.orders
+  FOR INSERT TO anon, authenticated, public WITH CHECK (true);
+
+DROP POLICY IF EXISTS "Allow authenticated select on orders" ON public.orders;
+CREATE POLICY "Allow authenticated select on orders" ON public.orders
+  FOR SELECT TO authenticated USING (true);
+
+DROP POLICY IF EXISTS "Allow authenticated update on orders" ON public.orders;
+CREATE POLICY "Allow authenticated update on orders" ON public.orders
+  FOR UPDATE TO authenticated USING (true) WITH CHECK (true);
+
+DROP POLICY IF EXISTS "Allow authenticated delete on orders" ON public.orders;
+CREATE POLICY "Allow authenticated delete on orders" ON public.orders
+  FOR DELETE TO authenticated USING (true);
+
+-- ------------------------------------------------------------------------------
 -- 1. TABEL: shopee_orders (Pesanan Sosmed & WhatsApp Spam)
 -- ------------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS public.shopee_orders (

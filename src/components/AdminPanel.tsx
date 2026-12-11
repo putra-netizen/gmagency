@@ -1077,7 +1077,7 @@ export default function AdminPanel({ currentLang, onInstallApp, isAuthenticated 
         await triggerBotWorkerAutoSync(true);
       }
 
-      const [prodsData, ordsData, shopeeData, mapsData, statsData, reportMapsData, heroStatsData] = await Promise.all([
+      const [prodsRes, ordsRes, shopeeRes, mapsRes, statsRes, reportMapsRes, heroStatsRes] = await Promise.allSettled([
         dbGetProducts(500, forceRefresh),
         dbGetOrders(10000, forceRefresh),
         dbGetShopeeOrders(50000, forceRefresh),
@@ -1087,14 +1087,26 @@ export default function AdminPanel({ currentLang, onInstallApp, isAuthenticated 
         dbGetHeroStats()
       ]);
 
-      setProducts(prodsData);
-      setOrders(ordsData);
-      setShopeeOrders(shopeeData);
-      setMapsReviews(mapsData);
-      setStats(statsData);
-      setReportMaps(reportMapsData);
-      if (heroStatsData) {
-        setHeroStatsForm(heroStatsData);
+      if (prodsRes.status === 'fulfilled') setProducts(prodsRes.value);
+      if (ordsRes.status === 'fulfilled') setOrders(ordsRes.value);
+      if (shopeeRes.status === 'fulfilled') setShopeeOrders(shopeeRes.value);
+      if (mapsRes.status === 'fulfilled') setMapsReviews(mapsRes.value);
+      if (statsRes.status === 'fulfilled') setStats(statsRes.value);
+      if (reportMapsRes.status === 'fulfilled') setReportMaps(reportMapsRes.value);
+      if (heroStatsRes.status === 'fulfilled' && heroStatsRes.value) {
+        setHeroStatsForm(heroStatsRes.value);
+      }
+
+      const errors: string[] = [];
+      if (ordsRes.status === 'rejected') {
+        const msg = ordsRes.reason instanceof Error ? ordsRes.reason.message : String(ordsRes.reason || '');
+        errors.push(currentLang === 'id' ? `Pesanan Web gagal dimuat (${msg || 'cek login'})` : `Web orders failed (${msg})`);
+      }
+      if (shopeeRes.status === 'rejected' || mapsRes.status === 'rejected' || reportMapsRes.status === 'rejected') {
+        errors.push(currentLang === 'id' ? 'Sebagian data dashboard gagal dimuat.' : 'Some dashboard data failed to load.');
+      }
+      if (errors.length > 0) {
+        setErrorMsg(errors.join(' '));
       }
 
       if (!forceRefresh) {
@@ -1210,12 +1222,14 @@ export default function AdminPanel({ currentLang, onInstallApp, isAuthenticated 
       if (detail && Array.isArray(detail.shopeeData) && Array.isArray(detail.mapsData)) {
         setShopeeOrders(detail.shopeeData);
         setMapsReviews(detail.mapsData);
+        dbGetOrders().then(setOrders).catch(console.error);
         dbGetReportMaps().then(rmData => setReportMaps(rmData)).catch(console.error);
         dbGetDashboardStats().then(statsData => setStats(statsData)).catch(console.error);
         return;
       }
 
       // If no direct data attached, read from memory cache (0 network call)
+      dbGetOrders().then(setOrders).catch(console.error);
       dbGetShopeeOrders().then(shopeeData => setShopeeOrders(shopeeData)).catch(console.error);
       dbGetMapsReviews().then(mapsData => setMapsReviews(mapsData)).catch(console.error);
       dbGetReportMaps().then(rmData => setReportMaps(rmData)).catch(console.error);
@@ -1255,6 +1269,7 @@ export default function AdminPanel({ currentLang, onInstallApp, isAuthenticated 
 
   // Handle Order Status Update
   const handleUpdateOrderStatus = async (orderId: string, newStatus: PaymentStatus) => {
+    const previousOrder = orders.find(o => o.id === orderId);
     // 1. Lock and optimistic update
     recentLocalStatusUpdates.current.set(orderId, { status: newStatus, timestamp: Date.now() });
     setOrders(prev => prev.map(o => o.id === orderId ? { ...o, payment_status: newStatus } : o));
@@ -1264,10 +1279,13 @@ export default function AdminPanel({ currentLang, onInstallApp, isAuthenticated 
       const updatedStats = await dbGetDashboardStats();
       setStats(updatedStats);
       toast.success(currentLang === 'id' ? `Status pesanan diubah ke ${newStatus}` : `Order status updated to ${newStatus}`);
-    } catch (err) {
+    } catch (err: any) {
       console.error(err);
       recentLocalStatusUpdates.current.delete(orderId);
-      toast.error(currentLang === 'id' ? 'Gagal mengubah status.' : 'Failed to update status.');
+      if (previousOrder) {
+        setOrders(prev => prev.map(o => o.id === orderId ? { ...o, payment_status: previousOrder.payment_status } : o));
+      }
+      toast.error(err?.message || (currentLang === 'id' ? 'Gagal mengubah status.' : 'Failed to update status.'));
     }
   };
 
@@ -2207,7 +2225,7 @@ export default function AdminPanel({ currentLang, onInstallApp, isAuthenticated 
                     window.dispatchEvent(new PopStateEvent('popstate'));
                     setTimeout(() => { isTabClicking.current = false; }, 50);
                   }}
-                  className={`shrink-0 whitespace-nowrap px-3.5 sm:px-5 py-2.5 sm:py-3 text-xs sm:text-sm font-bold border-b-2 transition-all flex items-center cursor-pointer ${
+                  className={`shrink-0 whitespace-nowrap px-3.5 sm:px-5 py-2.5 sm:py-3 text-xs sm:text-sm font-bold border-b-2 transition-all flex items-center gap-2 cursor-pointer ${
                     activeTab === 'orders'
                       ? 'border-blue-600 text-blue-600 font-black'
                       : 'border-transparent text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200'
@@ -2215,6 +2233,14 @@ export default function AdminPanel({ currentLang, onInstallApp, isAuthenticated 
                   id="tab-orders"
                 >
                   <span>{currentLang === 'id' ? 'Pesanan Web' : 'Web Orders'}</span>
+                  {orders.filter(o => o.payment_status === 'PENDING').length > 0 && (
+                    <span
+                      className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-extrabold tabular-nums text-amber-800"
+                      title="Pesanan web menunggu konfirmasi"
+                    >
+                      {orders.filter(o => o.payment_status === 'PENDING').length}
+                    </span>
+                  )}
                 </button>
               </div>
             </div>

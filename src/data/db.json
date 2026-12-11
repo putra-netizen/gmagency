@@ -100,7 +100,22 @@
       "target_type": "phone"
     }
   ],
-  "orders": [],
+  "orders": [
+    {
+      "id": "ord-233232",
+      "product_id": "gmaps-review",
+      "product_name": "Review Management Google Maps",
+      "buyer_name": "Dita",
+      "phone_number": "085868686582",
+      "notes": "hanya bintang 5 saja",
+      "target_link": "SNAPY digital printing & fotocopy jakarta selatan - wolter monginsidi",
+      "target_spam_phone": "",
+      "quantity": 25,
+      "total_price": 125000,
+      "payment_status": "PENDING",
+      "created_at": "2026-12-11T06:50:00.000Z"
+    }
+  ],
   "shopee_orders": [
     {
       "id": "shp-079545",

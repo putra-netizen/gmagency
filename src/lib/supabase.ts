@@ -8,7 +8,7 @@
 import { createClient } from '@supabase/supabase-js';
 import { Product, Order, DashboardStats, ShopeeOrder, MapsReview, ReportMap, HeroStatsConfig } from '../types';
 import { INITIAL_PRODUCTS } from '../data/initialProducts';
-import { getAuthHeaders, requestWithCurrentSession, resolveActiveInputerIdentity, getSlotIndicatorName } from './auth';
+import { getAuthHeaders, getFreshAuthHeaders, requestWithCurrentSession, requestWithSessionFallback, resolveActiveInputerIdentity, getSlotIndicatorName } from './auth';
 import { getShopeeOrderFormattedText } from '../utils/formatHelpers';
 
 export { getShopeeOrderFormattedText };
@@ -642,12 +642,13 @@ async function safeFetch<T>(
   try {
     const separator = url.includes('?') ? '&' : '?';
     const cacheBusterUrl = `${url}${separator}_t=${Date.now()}`;
+    const authHeaders = await getFreshAuthHeaders();
     const fetchOptions: RequestInit = {
       ...options,
       headers: {
         'Cache-Control': 'no-cache, no-store, must-revalidate',
         'Pragma': 'no-cache',
-        ...getAuthHeaders(),
+        ...authHeaders,
         ...(options?.headers || {})
       }
     };
@@ -1374,16 +1375,36 @@ export async function dbSaveHeroStats(config: Partial<HeroStatsConfig>): Promise
 
 
 
-// 2. ORDERS (Managed locally via Express API and LocalStorage)
+// 2. ORDERS (Persisted on server via cloud storage + orders table + local fallback)
 export async function dbGetOrders(limit: number = 10000, _forceRefresh: boolean = false): Promise<Order[]> {
   const deletedOrders = getClientDeletedOrders();
-  const res = await safeFetch<Order[]>(
-    `/api/orders?limit=${limit}`,
-    undefined,
-    'gmsolution_local_orders',
-    () => []
-  );
-  return (res || []).filter(o => o.created_by !== '__DELETED__' && !deletedOrders.includes(o.id) && !isDummyOrder(o));
+  const response = await requestWithSessionFallback(`/api/orders?limit=${limit}&_t=${Date.now()}`, {
+    cache: 'no-store',
+    headers: {
+      'Cache-Control': 'no-cache, no-store, must-revalidate',
+      'Pragma': 'no-cache',
+    },
+  });
+
+  if (!response.ok) {
+    let errMsg = `Gagal memuat pesanan web (HTTP ${response.status}).`;
+    try {
+      const errBody = await response.json();
+      if (errBody?.error) errMsg = errBody.error;
+    } catch {}
+    throw new Error(errMsg);
+  }
+
+  const contentType = response.headers.get('content-type') || '';
+  if (!contentType.includes('application/json')) {
+    throw new Error('Respon server pesanan web tidak valid.');
+  }
+
+  const data = (await response.json()) as Order[];
+  try {
+    localStorage.setItem('gmsolution_local_orders', JSON.stringify(data || []));
+  } catch {}
+  return (data || []).filter(o => o.created_by !== '__DELETED__' && !deletedOrders.includes(o.id) && !isDummyOrder(o));
 }
 
 export async function dbCreateOrder(orderData: Partial<Order>): Promise<Order> {
@@ -1403,61 +1424,69 @@ export async function dbCreateOrder(orderData: Partial<Order>): Promise<Order> {
     created_at: orderData.created_at || new Date().toISOString()
   };
 
-  try {
-    const response = await fetch('/api/orders', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(completeOrder),
-    });
-    if (response.ok) {
-      const contentType = response.headers.get('content-type');
-      if (contentType && contentType.includes('application/json')) {
-        const data = await response.json();
+  let lastError: Error | null = null;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const response = await fetch('/api/orders', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(completeOrder),
+      });
+
+      const contentType = response.headers.get('content-type') || '';
+      if (response.ok && contentType.includes('application/json')) {
+        const data = (await response.json()) as Order;
         updateLocalStorageOrder(data);
-        const result = data as Order;
-        return result;
+        return data;
       }
+
+      let serverErr = `Gagal menyimpan pesanan ke server (HTTP ${response.status}).`;
+      if (contentType.includes('application/json')) {
+        try {
+          const errJson = await response.json();
+          if (errJson?.error) serverErr = errJson.error;
+        } catch {}
+      }
+      lastError = new Error(serverErr);
+      if (response.status >= 400 && response.status < 500) {
+        break;
+      }
+    } catch (err: any) {
+      lastError = err instanceof Error ? err : new Error(String(err || 'Gagal terhubung ke server.'));
     }
-  } catch (err) {
-    console.warn('Failed to save order to API, saving to LocalStorage only:', err);
+
+    if (attempt === 0) {
+      await new Promise((resolve) => setTimeout(resolve, 400));
+    }
   }
 
-  updateLocalStorageOrder(completeOrder);
-  return completeOrder;
+  throw lastError || new Error('Gagal menyimpan pesanan ke server. Silakan coba lagi.');
 }
 
 export async function dbUpdateOrder(id: string, orderData: Partial<Order>): Promise<Order> {
-  try {
-    const response = await fetch(`/api/orders/${id}`, {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
-      body: JSON.stringify(orderData),
-    });
-    if (response.ok) {
-      const contentType = response.headers.get('content-type');
-      if (contentType && contentType.includes('application/json')) {
-        const data = await response.json();
-        updateLocalStorageOrder(data);
-        const result = data as Order;
-        return result;
-      }
-    }
-  } catch (err) {
-    console.warn('Failed to update order via API, falling back to LocalStorage:', err);
+  const response = await requestWithSessionFallback(`/api/orders/${encodeURIComponent(id)}`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(orderData),
+  });
+
+  if (!response.ok) {
+    let errMsg = `Gagal memperbarui pesanan (HTTP ${response.status}).`;
+    try {
+      const errBody = await response.json();
+      if (errBody?.error) errMsg = errBody.error;
+    } catch {}
+    throw new Error(errMsg);
   }
 
-  const list = getLocalOrders();
-  const index = list.findIndex(o => o.id === id);
-  if (index !== -1) {
-    const updated = {
-      ...list[index],
-      ...orderData
-    } as Order;
-    list[index] = updated;
-    updateLocalStorageOrder(updated);
-    return updated;
+  const contentType = response.headers.get('content-type') || '';
+  if (!contentType.includes('application/json')) {
+    throw new Error('Respon server tidak valid saat memperbarui pesanan.');
   }
-  throw new Error('Order not found in local storage fallback');
+
+  const data = (await response.json()) as Order;
+  updateLocalStorageOrder(data);
+  return data;
 }
 
 export async function dbDeleteOrder(id: string): Promise<boolean> {
@@ -1466,18 +1495,21 @@ export async function dbDeleteOrder(id: string): Promise<boolean> {
     return false;
   }
   const cleanId = id.trim();
-  blacklistClientOrder(cleanId);
-  deleteLocalStorageOrder(cleanId);
+  const response = await requestWithSessionFallback(`/api/orders/${encodeURIComponent(cleanId)}`, {
+    method: 'DELETE',
+  });
 
-  try {
-    await fetch(`/api/orders/${cleanId}`, {
-      method: 'DELETE',
-      headers: { ...getAuthHeaders() },
-    });
-  } catch (err) {
-    console.warn('Failed to delete order via API:', err);
+  if (!response.ok) {
+    let errMsg = `Gagal menghapus pesanan (HTTP ${response.status}).`;
+    try {
+      const errBody = await response.json();
+      if (errBody?.error) errMsg = errBody.error;
+    } catch {}
+    throw new Error(errMsg);
   }
 
+  blacklistClientOrder(cleanId);
+  deleteLocalStorageOrder(cleanId);
   return true;
 }
 
