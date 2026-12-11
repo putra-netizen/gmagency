@@ -1400,11 +1400,13 @@ export async function dbGetOrders(limit: number = 10000, _forceRefresh: boolean 
     throw new Error('Respon server pesanan web tidak valid.');
   }
 
-  const data = (await response.json()) as Order[];
+  const data = ((await response.json()) as Order[]).filter(
+    o => o && o.id !== 'ord-233232' && o.created_by !== '__DELETED__' && !deletedOrders.includes(o.id) && !isDummyOrder(o)
+  );
   try {
-    localStorage.setItem('gmsolution_local_orders', JSON.stringify(data || []));
+    localStorage.setItem('gmsolution_local_orders', JSON.stringify(data));
   } catch {}
-  return (data || []).filter(o => o.created_by !== '__DELETED__' && !deletedOrders.includes(o.id) && !isDummyOrder(o));
+  return data;
 }
 
 export async function dbCreateOrder(orderData: Partial<Order>): Promise<Order> {
@@ -1436,7 +1438,13 @@ export async function dbCreateOrder(orderData: Partial<Order>): Promise<Order> {
       const contentType = response.headers.get('content-type') || '';
       if (response.ok && contentType.includes('application/json')) {
         const data = (await response.json()) as Order;
-        updateLocalStorageOrder(data);
+        if (String(data.id || '').startsWith('map-')) {
+          clearSupabaseCache('maps_orders');
+          clearSupabaseCache('maps_order');
+          clearSupabaseCache('maps_reviews');
+        } else {
+          updateLocalStorageOrder(data);
+        }
         return data;
       }
 

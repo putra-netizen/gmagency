@@ -4,6 +4,7 @@ import { getServerSupabaseConfig } from './reportSosmedImport';
 
 const WEB_ORDERS_BUCKET = 'gm-agency-sync';
 const WEB_ORDERS_FILE = 'orders/web-orders-v1.json';
+const MIGRATED_TO_REVIEW_ORDER_IDS = new Set(['ord-233232']);
 
 export function sanitizeOrderText(val: unknown, maxLen = 3000): string {
   if (val === undefined || val === null) return '';
@@ -157,6 +158,7 @@ function mergeOrdersById(
       if (!normalized) continue;
       if (normalized.created_by === '__DELETED__') continue;
       if (deletedIds.has(normalized.id)) continue;
+      if (MIGRATED_TO_REVIEW_ORDER_IDS.has(normalized.id)) continue;
       if (isDummyOrder(normalized)) continue;
 
       const existing = byId.get(normalized.id);
@@ -380,6 +382,7 @@ export function createWebOrdersStore(adapter: WebOrderStorageAdapter) {
     orders: Order[];
     deletedIds: Set<string>;
     snapshotMissingAny: boolean;
+    needsMigratedPurge: boolean;
   }> {
     const localDb = adapter.readLocalDb();
     let snapshot: WebOrderSnapshot = { orders: [], deletedOrders: [] };
@@ -396,6 +399,9 @@ export function createWebOrdersStore(adapter: WebOrderStorageAdapter) {
       ...(localDb.deleted_orders || []).map(String),
       ...(snapshot.deletedOrders || []).map(String),
     ]);
+    for (const migratedId of MIGRATED_TO_REVIEW_ORDER_IDS) {
+      deletedIds.add(migratedId);
+    }
 
     const orders = mergeOrdersById(
       [localDb.orders, snapshot.orders, tableRes.orders],
@@ -405,21 +411,34 @@ export function createWebOrdersStore(adapter: WebOrderStorageAdapter) {
     const snapshotIds = new Set((snapshot.orders || []).map((o) => String(o?.id || '')));
     const snapshotMissingAny =
       snapshotLoadOk && orders.some((o) => !snapshotIds.has(o.id));
+    const needsMigratedPurge =
+      (localDb.orders || []).some((o) => MIGRATED_TO_REVIEW_ORDER_IDS.has(String(o?.id || ''))) ||
+      (snapshot.orders || []).some((o) => MIGRATED_TO_REVIEW_ORDER_IDS.has(String(o?.id || ''))) ||
+      (tableRes.orders || []).some((o) => MIGRATED_TO_REVIEW_ORDER_IDS.has(String(o?.id || '')));
 
-    return { orders, deletedIds, snapshotMissingAny };
+    return { orders, deletedIds, snapshotMissingAny, needsMigratedPurge };
   }
 
   return {
     async listOrders(): Promise<Order[]> {
       const initial = await loadMergedState();
-      if (!adapter.hasSecretKey() || !initial.snapshotMissingAny) {
+      if (!initial.needsMigratedPurge && (!adapter.hasSecretKey() || !initial.snapshotMissingAny)) {
         return initial.orders;
       }
 
       return withLock(async () => {
         const current = await loadMergedState();
-        if (current.snapshotMissingAny) {
-          const nextDeleted = Array.from(current.deletedIds);
+        const nextDeleted = Array.from(current.deletedIds);
+        if (current.needsMigratedPurge) {
+          adapter.writeLocalDb((db) => {
+            db.deleted_orders = nextDeleted;
+            db.orders = current.orders;
+          });
+          for (const migratedId of MIGRATED_TO_REVIEW_ORDER_IDS) {
+            await adapter.deleteOrderRow(migratedId).catch(() => {});
+          }
+        }
+        if (adapter.hasSecretKey() && (current.snapshotMissingAny || current.needsMigratedPurge)) {
           const snapRes = await adapter.saveSnapshot({
             orders: current.orders,
             deletedOrders: nextDeleted,
@@ -669,3 +688,134 @@ export function createWebOrdersStore(adapter: WebOrderStorageAdapter) {
     },
   };
 }
+
+export type WebCheckoutReviewType = 'G_MAPS' | 'TRIPAD' | 'REVIEW_APPS';
+
+export function classifyWebCheckoutTarget(
+  productId: string,
+  productName: string
+): {
+  destination: 'maps_orders' | 'web_orders';
+  reviewType?: WebCheckoutReviewType;
+} {
+  const id = sanitizeOrderText(productId, 120).toLowerCase();
+  const name = sanitizeOrderText(productName, 200).toLowerCase();
+
+  if (id === 'tripadvisor-review' || name.includes('tripadvisor')) {
+    return { destination: 'maps_orders', reviewType: 'TRIPAD' };
+  }
+  if (
+    id === 'appstore-review' ||
+    name.includes('play store') ||
+    name.includes('app store')
+  ) {
+    return { destination: 'maps_orders', reviewType: 'REVIEW_APPS' };
+  }
+  if (
+    id === 'gmaps-review' ||
+    (name.includes('review') &&
+      (name.includes('maps') || name.includes('gmaps') || name.includes('google')))
+  ) {
+    return { destination: 'maps_orders', reviewType: 'G_MAPS' };
+  }
+
+  return { destination: 'web_orders' };
+}
+
+export interface WebReviewMapsOrderRow {
+  id: string;
+  store_name: string;
+  client_name: string;
+  review_type: WebCheckoutReviewType;
+  target_count: number;
+  maps_link: string;
+  notes: string;
+  proof_link: string;
+  status: 'PENDING';
+  payment_status: 'UNPAID';
+  created_by: 'From Web';
+  reviewer_accounts: string[];
+  created_at: string;
+}
+
+export function buildReviewOrderFromWebCheckout(
+  input: CreateWebOrderInput,
+  catalogProducts: Product[],
+  reviewType: WebCheckoutReviewType
+): {
+  mapsOrder: WebReviewMapsOrderRow;
+  invoiceOrder: Order;
+} {
+  const rawProductId = sanitizeOrderText(input.product_id || '', 100);
+  const rawProductName = sanitizeOrderText(input.product_name || '', 150);
+  const matchedProduct =
+    catalogProducts.find((p) => p.id === rawProductId) ||
+    (rawProductName
+      ? catalogProducts.find(
+          (p) => p.name.toLowerCase().trim() === rawProductName.toLowerCase().trim()
+        )
+      : undefined);
+
+  const qty = Math.max(1, Math.min(Math.round(Number(input.quantity) || 1), 100000));
+  const unitPrice = matchedProduct ? Number(matchedProduct.price) || 0 : 0;
+  const totalPrice = matchedProduct
+    ? Math.max(0, unitPrice * qty)
+    : Math.max(0, Number(input.total_price) || 0);
+  const productName = matchedProduct?.name || rawProductName || 'Review Management Google Maps';
+
+  const buyerName = sanitizeOrderText(input.buyer_name || '', 150) || 'Pelanggan Web';
+  const phoneNumber = sanitizeOrderText(input.phone_number || '', 50);
+  const targetLink = sanitizeOrderText(input.target_link || '', 1000);
+  const userNotes = sanitizeOrderText(input.notes || '', 1000);
+  const createdAt = sanitizeOrderText(input.created_at || '', 64) || new Date().toISOString();
+
+  const rawRequestedId = sanitizeOrderText(input.id || '', 80);
+  const suffix =
+    rawRequestedId.replace(/^(ord|map)-/i, '').trim() ||
+    Date.now().toString().slice(-6);
+  const mapId = `map-${suffix}`;
+
+  const clientLabel = phoneNumber ? `${buyerName} (${phoneNumber})` : buyerName;
+  const storeLabel = targetLink || buyerName;
+  const formattedPrice = `Rp${totalPrice.toLocaleString('id-ID')}`;
+  const notesParts = [
+    userNotes,
+    `Invoice Web: ${mapId}`,
+    `Tagihan: ${formattedPrice}`,
+  ].filter(Boolean);
+
+  const mapsOrder: WebReviewMapsOrderRow = {
+    id: mapId,
+    store_name: storeLabel,
+    client_name: clientLabel,
+    review_type: reviewType,
+    target_count: qty,
+    maps_link: targetLink,
+    notes: notesParts.join(' | '),
+    proof_link: '',
+    status: 'PENDING',
+    payment_status: 'UNPAID',
+    created_by: 'From Web',
+    reviewer_accounts: [],
+    created_at: createdAt,
+  };
+
+  const invoiceOrder: Order = {
+    id: mapId,
+    product_id: matchedProduct?.id || rawProductId,
+    product_name: productName,
+    buyer_name: buyerName,
+    phone_number: phoneNumber,
+    notes: userNotes,
+    target_link: targetLink,
+    target_spam_phone: sanitizeOrderText(input.target_spam_phone || '', 50),
+    quantity: qty,
+    total_price: totalPrice,
+    payment_status: 'PENDING',
+    created_at: createdAt,
+    created_by: 'From Web',
+  };
+
+  return { mapsOrder, invoiceOrder };
+}
+

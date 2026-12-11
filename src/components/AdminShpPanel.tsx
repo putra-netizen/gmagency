@@ -25,7 +25,7 @@ import { logAdminShpAction } from '../utils/adminshpLogs';
 import { toast } from '../utils/toast';
 import { generateMapsReportPDF } from '../utils/pdfGenerator';
 import { ShopeeOrder, MapsReview, ReportMap } from '../types';
-import { loginWithBackend, clientLogout, getAuthUser, getAuthHeaders, getSlotIndicatorName, resolveActiveInputerIdentity, getViewAsShpSlot, setViewAsShpSlot, requestWithCurrentSession } from '../lib/auth';
+import { loginWithBackend, clientLogout, getAuthUser, getAuthHeaders, getSlotIndicatorName, resolveActiveInputerIdentity, getViewAsShpSlot, setViewAsShpSlot, requestWithCurrentSession, formatOrderInputerLabel, isFromWebInputer } from '../lib/auth';
 import { GM_LOGO_DATA_URI, GM_LOGO_LOCAL_512 } from '../utils/gmLogoAsset';
 import { MonthlyDateRangePicker, TimeFilterConfig, isWithinCustomTimeframe } from './MonthlyDateRangePicker';
 import { ModernFilterSelect } from './ModernFilterSelect';
@@ -2288,12 +2288,14 @@ Format Chat : ${data.notes || '-'}`;
                                   </span>
                                   {order.created_by && (
                                     <span className={`text-[8px] font-bold px-1.5 py-0.5 rounded-md inline-flex items-center gap-1 mt-1 border ${
-                                      isSameInputer(order.created_by, currentAdminUser) 
+                                      isFromWebInputer(order.created_by)
+                                        ? 'bg-sky-50 text-sky-700 border-sky-200'
+                                        : isSameInputer(order.created_by, currentAdminUser) 
                                         ? 'bg-slate-100 text-slate-600 border-slate-200' 
                                         : 'bg-violet-50 text-violet-700 border-violet-200'
                                     }`}>
-                                      {!isSameInputer(order.created_by, currentAdminUser) && <Lock className="h-2 w-2 shrink-0 text-violet-500" />}
-                                      <span>diinput oleh {getSlotIndicatorName(order.created_by)}</span>
+                                      {!isFromWebInputer(order.created_by) && !isSameInputer(order.created_by, currentAdminUser) && <Lock className="h-2 w-2 shrink-0 text-violet-500" />}
+                                      <span>{formatOrderInputerLabel(order.created_by)}</span>
                                     </span>
                                   )}
                                 </div>
@@ -2672,12 +2674,14 @@ Format Chat : ${data.notes || '-'}`;
                                     </span>
                                     {item.created_by && (
                                       <span className={`text-[8px] font-bold px-1.5 py-0.5 rounded-md inline-flex items-center gap-1 border ${
-                                        isSameInputer(item.created_by, currentAdminUser) 
+                                        isFromWebInputer(item.created_by)
+                                          ? 'bg-sky-50 text-sky-700 border-sky-200'
+                                          : isSameInputer(item.created_by, currentAdminUser) 
                                           ? 'bg-slate-100 text-slate-600 border-slate-200' 
                                           : 'bg-violet-50 text-violet-700 border-violet-200'
                                       }`}>
-                                        {!isSameInputer(item.created_by, currentAdminUser) && <Lock className="h-2 w-2 shrink-0 text-violet-500" />}
-                                        <span>diinput oleh {getSlotIndicatorName(item.created_by)}</span>
+                                        {!isFromWebInputer(item.created_by) && !isSameInputer(item.created_by, currentAdminUser) && <Lock className="h-2 w-2 shrink-0 text-violet-500" />}
+                                        <span>{formatOrderInputerLabel(item.created_by)}</span>
                                       </span>
                                     )}
                                   </div>
@@ -3096,12 +3100,14 @@ Format Chat : ${data.notes || '-'}`;
                                       </span>
                                       {item.created_by && (
                                         <span className={`text-[8px] font-bold px-1.5 py-0.5 rounded-md inline-flex items-center gap-1 border ${
-                                          isSameInputer(item.created_by, currentAdminUser) 
+                                          isFromWebInputer(item.created_by)
+                                            ? 'bg-sky-50 text-sky-700 border-sky-200'
+                                            : isSameInputer(item.created_by, currentAdminUser) 
                                             ? 'bg-slate-100 text-slate-600 border-slate-200' 
                                             : 'bg-violet-50 text-violet-700 border-violet-200'
                                         }`}>
-                                          {!isSameInputer(item.created_by, currentAdminUser) && <Lock className="h-2 w-2 shrink-0 text-violet-500" />}
-                                          <span>diinput oleh {getSlotIndicatorName(item.created_by)}</span>
+                                          {!isFromWebInputer(item.created_by) && !isSameInputer(item.created_by, currentAdminUser) && <Lock className="h-2 w-2 shrink-0 text-violet-500" />}
+                                          <span>{formatOrderInputerLabel(item.created_by)}</span>
                                         </span>
                                       )}
                                     </div>

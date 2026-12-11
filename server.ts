@@ -46,7 +46,12 @@ import {
   buildFormattedShopeeText,
   SpreadsheetTabPreference,
 } from './server/reportSosmedImport';
-import { createSupabaseWebOrderAdapter, createWebOrdersStore } from './server/webOrdersStore';
+import {
+  buildReviewOrderFromWebCheckout,
+  classifyWebCheckoutTarget,
+  createSupabaseWebOrderAdapter,
+  createWebOrdersStore,
+} from './server/webOrdersStore';
 
 const DEFAULT_SUPABASE_URL = 'https://bqzeriisoekksdkceciy.supabase.co';
 const DEFAULT_SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImJxemVyaWlzb2Vra3Nka2NlY2l5Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTAwNzA0MTksImV4cCI6MjEwNTY0NjQxOX0.B697OaqSHOgp5Lrrme9HoZC2TmKLnonhVgW0uPjTWmg';
@@ -998,7 +1003,7 @@ app.get('/api/orders', requireAuth, async (req, res) => {
 
 app.post('/api/orders', async (req, res) => {
   try {
-    const { buyer_name, phone_number, target_link, target_spam_phone, quantity } = req.body || {};
+    const { buyer_name, phone_number, product_id, product_name, quantity } = req.body || {};
     if (!String(buyer_name || '').trim() || !String(phone_number || '').trim()) {
       return res.status(400).json({ error: 'Nama lengkap dan nomor WhatsApp wajib diisi.' });
     }
@@ -1007,9 +1012,76 @@ app.post('/api/orders', async (req, res) => {
     }
 
     const catalogProducts = await loadCatalogProducts();
-    const { order } = await webOrdersStore.createOrder(req.body, catalogProducts, {
-      allowCustomStatus: false,
-    });
+    const matchedProduct =
+      catalogProducts.find((p) => p.id === String(product_id || '').trim()) ||
+      catalogProducts.find(
+        (p) => p.name.toLowerCase().trim() === String(product_name || '').toLowerCase().trim()
+      );
+    const routing = classifyWebCheckoutTarget(
+      matchedProduct?.id || String(product_id || ''),
+      matchedProduct?.name || String(product_name || '')
+    );
+
+    if (routing.destination === 'maps_orders' && routing.reviewType) {
+      const { mapsOrder, invoiceOrder } = buildReviewOrderFromWebCheckout(
+        req.body,
+        catalogProducts,
+        routing.reviewType
+      );
+
+      let insertedInSupabase = false;
+      let lastSupabaseError: string | null = null;
+      if (supabase && !serverSupabaseFailed) {
+        for (const tbl of ['maps_orders', 'maps_order', 'maps_reviews']) {
+          try {
+            const { data, error } = await supabase
+              .from(tbl)
+              .insert([mapsOrder])
+              .select()
+              .single();
+            if (!error && data) {
+              clearServerSupabaseCache('maps_orders');
+              clearServerSupabaseCache('maps_order');
+              clearServerSupabaseCache('maps_reviews');
+              insertedInSupabase = true;
+              break;
+            }
+            if (error) {
+              if (isSupabaseQuotaError(error)) {
+                serverSupabaseFailed = true;
+                break;
+              }
+              lastSupabaseError = error.message;
+            }
+          } catch (err: any) {
+            if (isSupabaseQuotaError(err)) {
+              serverSupabaseFailed = true;
+              break;
+            }
+            lastSupabaseError = err?.message || String(err);
+          }
+        }
+      }
+
+      if (!insertedInSupabase) {
+        if (supabase && !serverSupabaseFailed && lastSupabaseError) {
+          throw new Error(`Gagal menyimpan pesanan review ke server: ${lastSupabaseError}`);
+        }
+        const db = readDatabase();
+        if (!db.maps_orders) db.maps_orders = db.maps_reviews ? [...db.maps_reviews] : [];
+        db.maps_orders.push({ ...mapsOrder, order_kind: 'REVIEW' });
+        if (db.maps_reviews) db.maps_reviews.push({ ...mapsOrder, order_kind: 'REVIEW' });
+        writeDatabase(db);
+      }
+
+      return res.status(201).json(invoiceOrder);
+    }
+
+    const { order } = await webOrdersStore.createOrder(
+      { ...req.body, created_by: 'From Web' },
+      catalogProducts,
+      { allowCustomStatus: false }
+    );
     res.status(201).json(order);
   } catch (err: any) {
     console.error('Failed to create web order:', err);

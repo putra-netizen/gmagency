@@ -111,6 +111,7 @@ export interface AuthPayload {
 export const getSlotIndicatorName = (slot?: string): string => {
   if (!slot) return 'owner';
   const clean = slot.trim().toLowerCase();
+  if (clean === 'from web' || clean === 'from_web' || clean === 'web') return 'From Web';
   if (clean === 'adminshp1' || clean === 'adminera' || clean === 'era' || clean === 'adminera@gmail.com') return 'era';
   if (clean === 'adminshp2' || clean === 'admincika' || clean === 'cika' || clean === 'admincika@gmail.com') return 'cika';
   if (clean === 'adminshp3' || clean === 'adminvira' || clean === 'vira' || clean === 'adminvira@gmail.com') return 'vira';

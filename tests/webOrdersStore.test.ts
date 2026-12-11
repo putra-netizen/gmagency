@@ -2,11 +2,14 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import type { Order, Product } from '../src/types';
 import {
+  buildReviewOrderFromWebCheckout,
+  classifyWebCheckoutTarget,
   createWebOrdersStore,
   isDummyOrder,
   WebOrderSnapshot,
   WebOrderStorageAdapter,
 } from '../server/webOrdersStore';
+import { formatOrderInputerLabel } from '../src/utils/inputerLabel';
 
 class MockWebOrderAdapter implements WebOrderStorageAdapter {
   public secretKey = true;
@@ -113,7 +116,7 @@ test('createOrder computes authoritative price, forces PENDING on public checkou
 
   const { order, persistedDurably } = await store.createOrder(
     {
-      id: 'ord-233232',
+      id: 'ord-888101',
       product_id: 'gmaps-review',
       product_name: 'Review Management Google Maps',
       buyer_name: 'Dita<script>alert(1)</script>',
@@ -129,7 +132,7 @@ test('createOrder computes authoritative price, forces PENDING on public checkou
   );
 
   assert.equal(persistedDurably, true);
-  assert.equal(order.id, 'ord-233232');
+  assert.equal(order.id, 'ord-888101');
   assert.equal(order.buyer_name, 'Dita');
   assert.equal(order.total_price, 125000);
   assert.equal(order.payment_status, 'PENDING');
@@ -140,7 +143,7 @@ test('createOrder computes authoritative price, forces PENDING on public checkou
 
   const listAfterRestart = await store.listOrders();
   assert.equal(listAfterRestart.length, 1);
-  assert.equal(listAfterRestart[0].id, 'ord-233232');
+  assert.equal(listAfterRestart[0].id, 'ord-888101');
   assert.equal(listAfterRestart[0].buyer_name, 'Dita');
   assert.equal(listAfterRestart[0].total_price, 125000);
 });
@@ -225,10 +228,24 @@ test('isDummyOrder filters built-in demo orders while keeping real customer orde
   assert.equal(isDummyOrder({ id: 'ord-233232', buyer_name: 'Dita', notes: 'hanya bintang 5 saja' }), false);
 });
 
-test('listOrders promotes seeded local orders to cloud snapshot and respects tombstone after deletion', async () => {
+test('listOrders promotes seeded local orders to cloud snapshot, respects tombstone, and purges migrated ord-233232', async () => {
   const adapter = new MockWebOrderAdapter();
   adapter.tableAvailable = false;
   adapter.localOrders = [
+    {
+      id: 'ord-999001',
+      product_id: 'jasa-pembuatan-website-bergarans-4371',
+      product_name: 'JASA PEMBUATAN WEBSITE BERGARANSI',
+      buyer_name: 'Raka',
+      phone_number: '081234567890',
+      notes: 'company profile',
+      target_link: 'https://raka.example.com',
+      target_spam_phone: '',
+      quantity: 1,
+      total_price: 500000,
+      payment_status: 'PENDING',
+      created_at: '2026-12-11T06:50:00.000Z',
+    },
     {
       id: 'ord-233232',
       product_id: 'gmaps-review',
@@ -244,19 +261,86 @@ test('listOrders promotes seeded local orders to cloud snapshot and respects tom
       created_at: '2026-12-11T06:50:00.000Z',
     },
   ];
+  adapter.snapshot.orders = [adapter.localOrders[1]];
   const store = createWebOrdersStore(adapter);
 
   const firstList = await store.listOrders();
   assert.equal(firstList.length, 1);
-  assert.equal(firstList[0].id, 'ord-233232');
+  assert.equal(firstList[0].id, 'ord-999001');
   assert.equal(adapter.snapshot.orders.length, 1);
-  assert.equal(adapter.snapshot.orders[0].id, 'ord-233232');
+  assert.equal(adapter.snapshot.orders[0].id, 'ord-999001');
+  assert.equal(adapter.localOrders.length, 1);
 
-  await store.deleteOrder('ord-233232');
+  await store.deleteOrder('ord-999001');
 
-  // Simulate redeploy where local db.json still contains seed ord-233232
+  // Simulate redeploy where local db.json still contains seed ord-999001
   adapter.localOrders = [firstList[0]];
   adapter.localDeleted = [];
   const afterRedeploy = await store.listOrders();
   assert.equal(afterRedeploy.length, 0);
+});
+
+test('classifyWebCheckoutTarget routes review products to Review Orders (maps_orders) and keeps website orders in Pesanan Web', () => {
+  assert.deepEqual(classifyWebCheckoutTarget('gmaps-review', 'Review Management Google Maps'), {
+    destination: 'maps_orders',
+    reviewType: 'G_MAPS',
+  });
+  assert.deepEqual(classifyWebCheckoutTarget('tripadvisor-review', 'Review Management Tripadvisor'), {
+    destination: 'maps_orders',
+    reviewType: 'TRIPAD',
+  });
+  assert.deepEqual(classifyWebCheckoutTarget('appstore-review', 'Review Management Play Store & App Store'), {
+    destination: 'maps_orders',
+    reviewType: 'REVIEW_APPS',
+  });
+  assert.deepEqual(
+    classifyWebCheckoutTarget(
+      'jasa-pembuatan-website-bergarans-4371',
+      'JASA PEMBUATAN WEBSITE BERGARANSI | GRATIS DOMAIN HOSTING DAN EMAIL BISNIS | JASA WEBSITE'
+    ),
+    { destination: 'web_orders' }
+  );
+  assert.deepEqual(
+    classifyWebCheckoutTarget('gmaps-negative-appeal', 'Pengajuan Penghapusan Ulasan Negatif Google Maps'),
+    { destination: 'web_orders' }
+  );
+});
+
+test('buildReviewOrderFromWebCheckout formats Review Orders row with From Web attribution and server price', () => {
+  const { mapsOrder, invoiceOrder } = buildReviewOrderFromWebCheckout(
+    {
+      id: 'ord-233232',
+      product_id: 'gmaps-review',
+      product_name: 'Review Management Google Maps',
+      buyer_name: 'Dita',
+      phone_number: '085868686582',
+      target_link: 'SNAPY digital printing & fotocopy jakarta selatan - wolter monginsidi',
+      notes: 'hanya bintang 5 saja',
+      quantity: 25,
+      total_price: 1,
+    },
+    SAMPLE_CATALOG,
+    'G_MAPS'
+  );
+
+  assert.equal(mapsOrder.id, 'map-233232');
+  assert.equal(mapsOrder.created_by, 'From Web');
+  assert.equal(mapsOrder.review_type, 'G_MAPS');
+  assert.equal(mapsOrder.target_count, 25);
+  assert.equal(mapsOrder.status, 'PENDING');
+  assert.equal(mapsOrder.payment_status, 'UNPAID');
+  assert.equal(mapsOrder.client_name, 'Dita (085868686582)');
+  assert.match(mapsOrder.notes, /hanya bintang 5 saja/);
+  assert.match(mapsOrder.notes, /Rp125\.000/);
+
+  assert.equal(invoiceOrder.id, 'map-233232');
+  assert.equal(invoiceOrder.total_price, 125000);
+  assert.equal(invoiceOrder.created_by, 'From Web');
+});
+
+test('formatOrderInputerLabel displays From Web cleanly without diinput oleh prefix', () => {
+  assert.equal(formatOrderInputerLabel('From Web'), 'From Web');
+  assert.equal(formatOrderInputerLabel('from_web'), 'From Web');
+  assert.equal(formatOrderInputerLabel('era'), 'diinput oleh era');
+  assert.equal(formatOrderInputerLabel('adminshp3'), 'diinput oleh vira');
 });

@@ -4,6 +4,8 @@
  */
 
 import { supabase, pruneLocalStorageCache, safeLocalStorageSetItem } from './supabase';
+import { formatOrderInputerLabel, isFromWebInputer, normalizeSlotIndicatorName } from '../utils/inputerLabel';
+export { formatOrderInputerLabel, isFromWebInputer };
 
 export interface AuthUser {
   id?: string;
@@ -70,15 +72,7 @@ try {
  * Standardize slot or username to order inputer identifier ('era', 'cika', 'vira', 'ali', 'owner', 'finance')
  */
 export function getSlotIndicatorName(slot?: string): string {
-  if (!slot) return '';
-  const clean = slot.trim().toLowerCase();
-  if (clean === 'adminshp1' || clean === 'adminera' || clean === 'era' || clean === 'adminera@gmail.com' || clean === 'adminera@gmagency.internal') return 'era';
-  if (clean === 'adminshp2' || clean === 'admincika' || clean === 'cika' || clean === 'admincika@gmail.com' || clean === 'admincika@gmagency.internal') return 'cika';
-  if (clean === 'adminshp3' || clean === 'adminvira' || clean === 'vira' || clean === 'adminvira@gmail.com' || clean === 'adminvira@gmagency.internal') return 'vira';
-  if (clean === 'adminshp4' || clean === 'adminarok' || clean === 'arok' || clean === 'adminali' || clean === 'ali' || clean === 'fadhluali' || clean === 'adminarok@gmail.com' || clean === 'adminali@gmail.com' || clean === 'adminarok@gmagency.internal' || clean === 'adminali@gmagency.internal') return 'arok';
-  if (clean === 'admin' || clean === 'gmowner' || clean === 'owner' || clean === 'gmowner@gmail.com' || clean === 'admin@gmagency.internal' || clean === 'superadmin') return 'owner';
-  if (clean === 'finance' || clean === 'gmfinance' || clean === 'finance@gmagency.internal') return 'finance';
-  return clean;
+  return normalizeSlotIndicatorName(slot);
 }
 
 // In-memory active user cache

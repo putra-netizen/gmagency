@@ -33,7 +33,7 @@ import { parseAccountsList } from '../utils/csvExport';
 import { countOperationalOrders, operationalDayKey } from '../utils/operationalOrderCounts';
 import { pauseAutoSyncFor } from '../utils/autoSyncManager';
 import { sanitizeUrl } from '../utils/security';
-import { loginWithBackend, clientLogout, getAuthHeaders, setViewAsShpSlot, requestWithCurrentSession } from '../lib/auth';
+import { loginWithBackend, clientLogout, getAuthHeaders, setViewAsShpSlot, requestWithCurrentSession, formatOrderInputerLabel, isFromWebInputer } from '../lib/auth';
 import { GM_LOGO_DATA_URI, GM_LOGO_LOCAL_512 } from '../utils/gmLogoAsset';
 import { 
   TrendingUp, ShoppingBag, DollarSign, Clock, CheckCircle2, 
@@ -54,6 +54,7 @@ interface AdminPanelProps {
 
 const getSlotIndicatorName = (slot: string): string => {
   const clean = slot?.trim()?.toLowerCase();
+  if (clean === 'from web' || clean === 'from_web' || clean === 'web') return 'From Web';
   if (clean === 'adminshp1' || clean === 'adminera' || clean === 'era' || clean === 'adminera@gmail.com') return 'era';
   if (clean === 'adminshp2' || clean === 'admincika' || clean === 'cika' || clean === 'admincika@gmail.com') return 'cika';
   if (clean === 'adminshp3' || clean === 'adminvira' || clean === 'vira' || clean === 'adminvira@gmail.com') return 'vira';
@@ -2221,6 +2222,7 @@ export default function AdminPanel({ currentLang, onInstallApp, isAuthenticated 
                   onClick={() => {
                     isTabClicking.current = true;
                     setActiveTab('orders');
+                    void dbGetOrders(10000, true).then(setOrders).catch(console.error);
                     window.history.pushState(null, '', '/superadmin');
                     window.dispatchEvent(new PopStateEvent('popstate'));
                     setTimeout(() => { isTabClicking.current = false; }, 50);
@@ -2375,8 +2377,12 @@ export default function AdminPanel({ currentLang, onInstallApp, isAuthenticated 
                                   })}
                                 </span>
                                 {order.created_by && (
-                                  <span className="text-[9px] text-orange-600 font-bold block mt-1 bg-orange-50 px-1.5 py-0.5 rounded border border-orange-100/50 w-fit">
-                                    diinput oleh {getSlotIndicatorName(order.created_by)}
+                                  <span className={`text-[9px] font-bold block mt-1 px-1.5 py-0.5 rounded border w-fit ${
+                                    isFromWebInputer(order.created_by)
+                                      ? 'text-sky-700 bg-sky-50 border-sky-200'
+                                      : 'text-orange-600 bg-orange-50 border-orange-100/50'
+                                  }`}>
+                                    {formatOrderInputerLabel(order.created_by)}
                                   </span>
                                 )}
                               </td>
@@ -2604,8 +2610,12 @@ export default function AdminPanel({ currentLang, onInstallApp, isAuthenticated 
                                     })}
                                   </span>
                                   {order.created_by && (
-                                    <span className="text-[9px] text-orange-600 font-bold block mt-1 bg-orange-50 px-1.5 py-0.5 rounded border border-orange-100/50 w-fit">
-                                      diinput oleh {getSlotIndicatorName(order.created_by)}
+                                    <span className={`text-[9px] font-bold block mt-1 px-1.5 py-0.5 rounded border w-fit ${
+                                      isFromWebInputer(order.created_by)
+                                        ? 'text-sky-700 bg-sky-50 border-sky-200'
+                                        : 'text-orange-600 bg-orange-50 border-orange-100/50'
+                                    }`}>
+                                      {formatOrderInputerLabel(order.created_by)}
                                     </span>
                                   )}
                                   <span className="text-[11px] font-bold text-slate-900 block mt-1 font-mono">
@@ -2950,8 +2960,12 @@ export default function AdminPanel({ currentLang, onInstallApp, isAuthenticated 
                                     onSaved={value => setShopeeOrders(previous => previous.map(item => item.id === order.id ? { ...item, work_order: value } : item))} />
                               </label>
                               {order.created_by && (
-                                <span className="text-[9px] text-orange-600 font-bold block mt-1 bg-orange-50 px-1.5 py-0.5 rounded border border-orange-100/50 w-fit">
-                                  diinput oleh {getSlotIndicatorName(order.created_by)}
+                                <span className={`text-[9px] font-bold block mt-1 px-1.5 py-0.5 rounded border w-fit ${
+                                  isFromWebInputer(order.created_by)
+                                    ? 'text-sky-700 bg-sky-50 border-sky-200'
+                                    : 'text-orange-600 bg-orange-50 border-orange-100/50'
+                                }`}>
+                                  {formatOrderInputerLabel(order.created_by)}
                                 </span>
                               )}
                             </td>
@@ -3263,8 +3277,12 @@ export default function AdminPanel({ currentLang, onInstallApp, isAuthenticated 
                                 })}
                               </span>
                               {review.created_by && (
-                                <span className="text-[9px] text-orange-600 font-bold block mt-1 bg-orange-50 px-1.5 py-0.5 rounded border border-orange-100/50 w-fit">
-                                  diinput oleh {getSlotIndicatorName(review.created_by)}
+                                <span className={`text-[9px] font-bold block mt-1 px-1.5 py-0.5 rounded border w-fit ${
+                                  isFromWebInputer(review.created_by)
+                                    ? 'text-sky-700 bg-sky-50 border-sky-200'
+                                    : 'text-orange-600 bg-orange-50 border-orange-100/50'
+                                }`}>
+                                  {formatOrderInputerLabel(review.created_by)}
                                 </span>
                               )}
                             </td>
@@ -3723,8 +3741,12 @@ export default function AdminPanel({ currentLang, onInstallApp, isAuthenticated 
                                 })}
                               </span>
                               {item.created_by && (
-                                <span className="text-[9px] text-purple-600 font-bold block mt-1 bg-purple-50 px-1.5 py-0.5 rounded border border-purple-100/50 w-fit">
-                                  diinput oleh {getSlotIndicatorName(item.created_by)}
+                                <span className={`text-[9px] font-bold block mt-1 px-1.5 py-0.5 rounded border w-fit ${
+                                  isFromWebInputer(item.created_by)
+                                    ? 'text-sky-700 bg-sky-50 border-sky-200'
+                                    : 'text-purple-600 bg-purple-50 border-purple-100/50'
+                                }`}>
+                                  {formatOrderInputerLabel(item.created_by)}
                                 </span>
                               )}
                             </td>
