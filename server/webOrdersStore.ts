@@ -690,17 +690,21 @@ export function createWebOrdersStore(adapter: WebOrderStorageAdapter) {
 }
 
 export type WebCheckoutReviewType = 'G_MAPS' | 'TRIPAD' | 'REVIEW_APPS';
+export type WebCheckoutShopeeOrderType = 'SPAM_WA' | 'REPORT_ALL_SOSMED';
 
 export function classifyWebCheckoutTarget(
   productId: string,
   productName: string
 ): {
-  destination: 'maps_orders' | 'web_orders';
+  destination: 'maps_orders' | 'shopee_orders' | 'report_maps' | 'web_orders';
   reviewType?: WebCheckoutReviewType;
+  shopeeOrderType?: WebCheckoutShopeeOrderType;
+  serviceType?: string;
 } {
   const id = sanitizeOrderText(productId, 120).toLowerCase();
   const name = sanitizeOrderText(productName, 200).toLowerCase();
 
+  // 1. Review Orders (maps_orders)
   if (id === 'tripadvisor-review' || name.includes('tripadvisor')) {
     return { destination: 'maps_orders', reviewType: 'TRIPAD' };
   }
@@ -713,13 +717,115 @@ export function classifyWebCheckoutTarget(
   }
   if (
     id === 'gmaps-review' ||
+    id === 'gmaps-creation' ||
+    name.includes('pembuatan titik google maps') ||
     (name.includes('review') &&
       (name.includes('maps') || name.includes('gmaps') || name.includes('google')))
   ) {
     return { destination: 'maps_orders', reviewType: 'G_MAPS' };
   }
 
+  // 2. Report Orders (report_maps)
+  if (
+    id === 'gmaps-negative-appeal' ||
+    name.includes('penghapusan ulasan negatif') ||
+    (name.includes('report') && name.includes('maps'))
+  ) {
+    return { destination: 'report_maps', serviceType: 'G_MAPS' };
+  }
+
+  // 3. Report Sosmed & Spam WA (shopee_orders)
+  if (
+    id === 'wa-buzzer' ||
+    name.includes('whatsapp') ||
+    name.includes('wa buzzer') ||
+    name.includes('spam wa')
+  ) {
+    return {
+      destination: 'shopee_orders',
+      shopeeOrderType: 'SPAM_WA',
+      serviceType: 'call & chat',
+    };
+  }
+  if (
+    id === 'socmed-report' ||
+    (name.includes('report') &&
+      (name.includes('sosial media') || name.includes('sosmed')))
+  ) {
+    return {
+      destination: 'shopee_orders',
+      shopeeOrderType: 'REPORT_ALL_SOSMED',
+      serviceType: 'report sosmed',
+    };
+  }
+  if (id === 'socmed-comment' || name.includes('komentar sosial media')) {
+    return {
+      destination: 'shopee_orders',
+      shopeeOrderType: 'REPORT_ALL_SOSMED',
+      serviceType: 'komentar sosmed',
+    };
+  }
+  if (
+    id === 'digital-voting' ||
+    name.includes('voting') ||
+    name.includes('polling')
+  ) {
+    return {
+      destination: 'shopee_orders',
+      shopeeOrderType: 'REPORT_ALL_SOSMED',
+      serviceType: 'voting digital',
+    };
+  }
+
+  // 4. Pesanan Web (Website creation & fallback)
   return { destination: 'web_orders' };
+}
+
+function resolveCheckoutProductAndPricing(
+  input: CreateWebOrderInput,
+  catalogProducts: Product[]
+) {
+  const rawProductId = sanitizeOrderText(input.product_id || '', 100);
+  const rawProductName = sanitizeOrderText(input.product_name || '', 150);
+  const matchedProduct =
+    catalogProducts.find((p) => p.id === rawProductId) ||
+    (rawProductName
+      ? catalogProducts.find(
+          (p) => p.name.toLowerCase().trim() === rawProductName.toLowerCase().trim()
+        )
+      : undefined);
+
+  const qty = Math.max(1, Math.min(Math.round(Number(input.quantity) || 1), 100000));
+  const unitPrice = matchedProduct ? Number(matchedProduct.price) || 0 : 0;
+  const totalPrice = matchedProduct
+    ? Math.max(0, unitPrice * qty)
+    : Math.max(0, Number(input.total_price) || 0);
+  const productName = matchedProduct?.name || rawProductName || 'Layanan GM Agency';
+
+  const buyerName = sanitizeOrderText(input.buyer_name || '', 150) || 'Pelanggan Web';
+  const phoneNumber = sanitizeOrderText(input.phone_number || '', 50);
+  const targetLink = sanitizeOrderText(input.target_link || '', 1000);
+  const targetSpamPhone = sanitizeOrderText(input.target_spam_phone || '', 50);
+  const userNotes = sanitizeOrderText(input.notes || '', 1000);
+  const createdAt = sanitizeOrderText(input.created_at || '', 64) || new Date().toISOString();
+  const rawRequestedId = sanitizeOrderText(input.id || '', 80);
+  const suffix =
+    rawRequestedId.replace(/^(ord|map|shp|rep)-/i, '').trim() ||
+    Date.now().toString().slice(-6);
+
+  return {
+    productId: matchedProduct?.id || rawProductId,
+    productName,
+    qty,
+    totalPrice,
+    buyerName,
+    phoneNumber,
+    targetLink,
+    targetSpamPhone,
+    userNotes,
+    createdAt,
+    suffix,
+  };
 }
 
 export interface WebReviewMapsOrderRow {
@@ -746,40 +852,15 @@ export function buildReviewOrderFromWebCheckout(
   mapsOrder: WebReviewMapsOrderRow;
   invoiceOrder: Order;
 } {
-  const rawProductId = sanitizeOrderText(input.product_id || '', 100);
-  const rawProductName = sanitizeOrderText(input.product_name || '', 150);
-  const matchedProduct =
-    catalogProducts.find((p) => p.id === rawProductId) ||
-    (rawProductName
-      ? catalogProducts.find(
-          (p) => p.name.toLowerCase().trim() === rawProductName.toLowerCase().trim()
-        )
-      : undefined);
+  const ctx = resolveCheckoutProductAndPricing(input, catalogProducts);
+  const mapId = `map-${ctx.suffix}`;
 
-  const qty = Math.max(1, Math.min(Math.round(Number(input.quantity) || 1), 100000));
-  const unitPrice = matchedProduct ? Number(matchedProduct.price) || 0 : 0;
-  const totalPrice = matchedProduct
-    ? Math.max(0, unitPrice * qty)
-    : Math.max(0, Number(input.total_price) || 0);
-  const productName = matchedProduct?.name || rawProductName || 'Review Management Google Maps';
-
-  const buyerName = sanitizeOrderText(input.buyer_name || '', 150) || 'Pelanggan Web';
-  const phoneNumber = sanitizeOrderText(input.phone_number || '', 50);
-  const targetLink = sanitizeOrderText(input.target_link || '', 1000);
-  const userNotes = sanitizeOrderText(input.notes || '', 1000);
-  const createdAt = sanitizeOrderText(input.created_at || '', 64) || new Date().toISOString();
-
-  const rawRequestedId = sanitizeOrderText(input.id || '', 80);
-  const suffix =
-    rawRequestedId.replace(/^(ord|map)-/i, '').trim() ||
-    Date.now().toString().slice(-6);
-  const mapId = `map-${suffix}`;
-
-  const clientLabel = phoneNumber ? `${buyerName} (${phoneNumber})` : buyerName;
-  const storeLabel = targetLink || buyerName;
-  const formattedPrice = `Rp${totalPrice.toLocaleString('id-ID')}`;
+  const clientLabel = ctx.phoneNumber ? `${ctx.buyerName} (${ctx.phoneNumber})` : ctx.buyerName;
+  const storeLabel = ctx.targetLink || ctx.buyerName;
+  const formattedPrice = `Rp${ctx.totalPrice.toLocaleString('id-ID')}`;
   const notesParts = [
-    userNotes,
+    ctx.userNotes,
+    ctx.productId === 'gmaps-creation' ? ctx.productName : '',
     `Invoice Web: ${mapId}`,
     `Tagihan: ${formattedPrice}`,
   ].filter(Boolean);
@@ -789,33 +870,190 @@ export function buildReviewOrderFromWebCheckout(
     store_name: storeLabel,
     client_name: clientLabel,
     review_type: reviewType,
-    target_count: qty,
-    maps_link: targetLink,
+    target_count: ctx.qty,
+    maps_link: ctx.targetLink,
     notes: notesParts.join(' | '),
     proof_link: '',
     status: 'PENDING',
     payment_status: 'UNPAID',
     created_by: 'From Web',
     reviewer_accounts: [],
-    created_at: createdAt,
+    created_at: ctx.createdAt,
   };
 
   const invoiceOrder: Order = {
     id: mapId,
-    product_id: matchedProduct?.id || rawProductId,
-    product_name: productName,
-    buyer_name: buyerName,
-    phone_number: phoneNumber,
-    notes: userNotes,
-    target_link: targetLink,
-    target_spam_phone: sanitizeOrderText(input.target_spam_phone || '', 50),
-    quantity: qty,
-    total_price: totalPrice,
+    product_id: ctx.productId,
+    product_name: ctx.productName,
+    buyer_name: ctx.buyerName,
+    phone_number: ctx.phoneNumber,
+    notes: ctx.userNotes,
+    target_link: ctx.targetLink,
+    target_spam_phone: ctx.targetSpamPhone,
+    quantity: ctx.qty,
+    total_price: ctx.totalPrice,
     payment_status: 'PENDING',
-    created_at: createdAt,
+    created_at: ctx.createdAt,
     created_by: 'From Web',
   };
 
   return { mapsOrder, invoiceOrder };
 }
+
+export interface WebShopeeOrderRow {
+  id: string;
+  order_type: WebCheckoutShopeeOrderType;
+  store_name: string;
+  buyer_name: string;
+  service_type: string;
+  quantity: number;
+  target_link: string;
+  notes: string;
+  formatted_text: string;
+  worker_id: string;
+  work_order: string;
+  status: 'PENDING';
+  created_by: 'From Web';
+  created_at: string;
+}
+
+export function buildShopeeOrderFromWebCheckout(
+  input: CreateWebOrderInput,
+  catalogProducts: Product[],
+  orderType: WebCheckoutShopeeOrderType,
+  serviceType: string
+): {
+  shopeeOrder: WebShopeeOrderRow;
+  invoiceOrder: Order;
+} {
+  const ctx = resolveCheckoutProductAndPricing(input, catalogProducts);
+  const shpId = `shp-${ctx.suffix}`;
+  const isSpamWa = orderType === 'SPAM_WA';
+  const storeName = isSpamWa ? 'WA' : 'WEB';
+  const buyerLabel = ctx.phoneNumber ? `${ctx.buyerName} (${ctx.phoneNumber})` : ctx.buyerName;
+  const resolvedTarget = isSpamWa
+    ? ctx.targetSpamPhone || ctx.targetLink
+    : ctx.targetLink || ctx.targetSpamPhone;
+  const formattedPrice = `Rp${ctx.totalPrice.toLocaleString('id-ID')}`;
+  const combinedNotes = [
+    ctx.userNotes,
+    `Invoice Web: ${shpId}`,
+    `Tagihan: ${formattedPrice}`,
+  ]
+    .filter(Boolean)
+    .join(' | ');
+
+  const formattedText = isSpamWa
+    ? `Nama St : ${storeName}\nNama Cust : ${buyerLabel}\nNomer Target :${resolvedTarget || '-'}\nSlot : ${ctx.qty}\nOrder : ${serviceType}\nFormat Chat : ${combinedNotes || '-'}`
+    : `Nama St : ${storeName}\nNama Cust : ${buyerLabel}\nJenis Jasa : ${serviceType}\nSlot : ${ctx.qty}\nLink Target : \n${resolvedTarget || '-'}\n\nAlasan : ${combinedNotes || '-'}`;
+
+  const shopeeOrder: WebShopeeOrderRow = {
+    id: shpId,
+    order_type: orderType,
+    store_name: storeName,
+    buyer_name: buyerLabel,
+    service_type: serviceType,
+    quantity: ctx.qty,
+    target_link: resolvedTarget,
+    notes: combinedNotes,
+    formatted_text: formattedText,
+    worker_id: '',
+    work_order: '',
+    status: 'PENDING',
+    created_by: 'From Web',
+    created_at: ctx.createdAt,
+  };
+
+  const invoiceOrder: Order = {
+    id: shpId,
+    product_id: ctx.productId,
+    product_name: ctx.productName,
+    buyer_name: ctx.buyerName,
+    phone_number: ctx.phoneNumber,
+    notes: ctx.userNotes,
+    target_link: ctx.targetLink,
+    target_spam_phone: ctx.targetSpamPhone,
+    quantity: ctx.qty,
+    total_price: ctx.totalPrice,
+    payment_status: 'PENDING',
+    created_at: ctx.createdAt,
+    created_by: 'From Web',
+  };
+
+  return { shopeeOrder, invoiceOrder };
+}
+
+export interface WebReportMapRow {
+  id: string;
+  maps_link: string;
+  client_name: string;
+  store_name: string;
+  service_type: string;
+  slot: number;
+  reason: string;
+  notes: string;
+  proof_link: string;
+  status: 'PENDING';
+  payment_status: 'UNPAID';
+  created_by: 'From Web';
+  created_at: string;
+  updated_at: string;
+}
+
+export function buildReportMapFromWebCheckout(
+  input: CreateWebOrderInput,
+  catalogProducts: Product[],
+  serviceType: string
+): {
+  reportMapOrder: WebReportMapRow;
+  invoiceOrder: Order;
+} {
+  const ctx = resolveCheckoutProductAndPricing(input, catalogProducts);
+  const repId = `rep-${ctx.suffix}`;
+  const clientLabel = ctx.phoneNumber ? `${ctx.buyerName} (${ctx.phoneNumber})` : ctx.buyerName;
+  const formattedPrice = `Rp${ctx.totalPrice.toLocaleString('id-ID')}`;
+  const combinedNotes = [
+    ctx.userNotes,
+    `Invoice Web: ${repId}`,
+    `Tagihan: ${formattedPrice}`,
+  ]
+    .filter(Boolean)
+    .join(' | ');
+
+  const reportMapOrder: WebReportMapRow = {
+    id: repId,
+    maps_link: ctx.targetLink,
+    client_name: clientLabel,
+    store_name: ctx.targetLink || ctx.buyerName || 'WEB',
+    service_type: serviceType,
+    slot: ctx.qty,
+    reason: ctx.userNotes,
+    notes: combinedNotes,
+    proof_link: '',
+    status: 'PENDING',
+    payment_status: 'UNPAID',
+    created_by: 'From Web',
+    created_at: ctx.createdAt,
+    updated_at: ctx.createdAt,
+  };
+
+  const invoiceOrder: Order = {
+    id: repId,
+    product_id: ctx.productId,
+    product_name: ctx.productName,
+    buyer_name: ctx.buyerName,
+    phone_number: ctx.phoneNumber,
+    notes: ctx.userNotes,
+    target_link: ctx.targetLink,
+    target_spam_phone: ctx.targetSpamPhone,
+    quantity: ctx.qty,
+    total_price: ctx.totalPrice,
+    payment_status: 'PENDING',
+    created_at: ctx.createdAt,
+    created_by: 'From Web',
+  };
+
+  return { reportMapOrder, invoiceOrder };
+}
+
 

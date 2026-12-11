@@ -1438,10 +1438,16 @@ export async function dbCreateOrder(orderData: Partial<Order>): Promise<Order> {
       const contentType = response.headers.get('content-type') || '';
       if (response.ok && contentType.includes('application/json')) {
         const data = (await response.json()) as Order;
-        if (String(data.id || '').startsWith('map-')) {
+        const returnedId = String(data.id || '');
+        if (returnedId.startsWith('map-')) {
           clearSupabaseCache('maps_orders');
           clearSupabaseCache('maps_order');
           clearSupabaseCache('maps_reviews');
+        } else if (returnedId.startsWith('shp-')) {
+          clearSupabaseCache('shopee_orders');
+          clearSupabaseCache('shopee-orders');
+        } else if (returnedId.startsWith('rep-')) {
+          clearSupabaseCache('report_maps');
         } else {
           updateLocalStorageOrder(data);
         }

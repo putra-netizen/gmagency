@@ -2,7 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import type { Order, Product } from '../src/types';
 import {
+  buildReportMapFromWebCheckout,
   buildReviewOrderFromWebCheckout,
+  buildShopeeOrderFromWebCheckout,
   classifyWebCheckoutTarget,
   createWebOrdersStore,
   isDummyOrder,
@@ -104,6 +106,39 @@ const SAMPLE_CATALOG: Product[] = [
     description_en: 'Review management',
     price: 5000,
     image_url: 'https://example.com/img.png',
+    whatsapp_number: '6285921095666',
+    created_at: '2026-01-01T00:00:00.000Z',
+  },
+  {
+    id: 'wa-buzzer',
+    name: 'Jasa Buzzer WhatsApp Call & Chat',
+    name_en: 'WhatsApp Buzzer Call & Chat',
+    description: 'WA Buzzer',
+    description_en: 'WA Buzzer',
+    price: 2000,
+    image_url: 'https://example.com/wa.png',
+    whatsapp_number: '6285921095666',
+    created_at: '2026-01-01T00:00:00.000Z',
+  },
+  {
+    id: 'socmed-comment',
+    name: 'Manajemen Komentar Sosial Media',
+    name_en: 'Social Media Comment Management',
+    description: 'Komentar sosmed',
+    description_en: 'Social media comments',
+    price: 1500,
+    image_url: 'https://example.com/comment.png',
+    whatsapp_number: '6285921095666',
+    created_at: '2026-01-01T00:00:00.000Z',
+  },
+  {
+    id: 'gmaps-negative-appeal',
+    name: 'Pengajuan Penghapusan Ulasan Negatif Google Maps',
+    name_en: 'Google Maps Negative Review Appeal',
+    description: 'Hapus ulasan negatif',
+    description_en: 'Negative review appeal',
+    price: 25000,
+    image_url: 'https://example.com/appeal.png',
     whatsapp_number: '6285921095666',
     created_at: '2026-01-01T00:00:00.000Z',
   },
@@ -280,8 +315,12 @@ test('listOrders promotes seeded local orders to cloud snapshot, respects tombst
   assert.equal(afterRedeploy.length, 0);
 });
 
-test('classifyWebCheckoutTarget routes review products to Review Orders (maps_orders) and keeps website orders in Pesanan Web', () => {
+test('classifyWebCheckoutTarget routes each service to its operational table and keeps website orders in Pesanan Web', () => {
   assert.deepEqual(classifyWebCheckoutTarget('gmaps-review', 'Review Management Google Maps'), {
+    destination: 'maps_orders',
+    reviewType: 'G_MAPS',
+  });
+  assert.deepEqual(classifyWebCheckoutTarget('gmaps-creation', 'Jasa Pembuatan Titik Google Maps'), {
     destination: 'maps_orders',
     reviewType: 'G_MAPS',
   });
@@ -294,14 +333,37 @@ test('classifyWebCheckoutTarget routes review products to Review Orders (maps_or
     reviewType: 'REVIEW_APPS',
   });
   assert.deepEqual(
+    classifyWebCheckoutTarget('gmaps-negative-appeal', 'Pengajuan Penghapusan Ulasan Negatif Google Maps'),
+    {
+      destination: 'report_maps',
+      serviceType: 'G_MAPS',
+    }
+  );
+  assert.deepEqual(classifyWebCheckoutTarget('wa-buzzer', 'Jasa Buzzer WhatsApp Call & Chat'), {
+    destination: 'shopee_orders',
+    shopeeOrderType: 'SPAM_WA',
+    serviceType: 'call & chat',
+  });
+  assert.deepEqual(classifyWebCheckoutTarget('socmed-report', 'Jasa Report Sosial Media'), {
+    destination: 'shopee_orders',
+    shopeeOrderType: 'REPORT_ALL_SOSMED',
+    serviceType: 'report sosmed',
+  });
+  assert.deepEqual(classifyWebCheckoutTarget('socmed-comment', 'Manajemen Komentar Sosial Media'), {
+    destination: 'shopee_orders',
+    shopeeOrderType: 'REPORT_ALL_SOSMED',
+    serviceType: 'komentar sosmed',
+  });
+  assert.deepEqual(classifyWebCheckoutTarget('digital-voting', 'Jasa Voting & Polling Digital'), {
+    destination: 'shopee_orders',
+    shopeeOrderType: 'REPORT_ALL_SOSMED',
+    serviceType: 'voting digital',
+  });
+  assert.deepEqual(
     classifyWebCheckoutTarget(
       'jasa-pembuatan-website-bergarans-4371',
       'JASA PEMBUATAN WEBSITE BERGARANSI | GRATIS DOMAIN HOSTING DAN EMAIL BISNIS | JASA WEBSITE'
     ),
-    { destination: 'web_orders' }
-  );
-  assert.deepEqual(
-    classifyWebCheckoutTarget('gmaps-negative-appeal', 'Pengajuan Penghapusan Ulasan Negatif Google Maps'),
     { destination: 'web_orders' }
   );
 });
@@ -336,6 +398,93 @@ test('buildReviewOrderFromWebCheckout formats Review Orders row with From Web at
   assert.equal(invoiceOrder.id, 'map-233232');
   assert.equal(invoiceOrder.total_price, 125000);
   assert.equal(invoiceOrder.created_by, 'From Web');
+});
+
+test('buildShopeeOrderFromWebCheckout routes wa-buzzer to SPAM_WA (store WA) and socmed-comment to REPORT_ALL_SOSMED with From Web attribution', () => {
+  const waRes = buildShopeeOrderFromWebCheckout(
+    {
+      id: 'ord-182047',
+      product_id: 'wa-buzzer',
+      product_name: 'Jasa Buzzer WhatsApp Call & Chat',
+      buyer_name: 'Riri',
+      phone_number: '088274471167',
+      target_spam_phone: '+62 878-7948-2436',
+      quantity: 10,
+      total_price: 99,
+    },
+    SAMPLE_CATALOG,
+    'SPAM_WA',
+    'call & chat'
+  );
+
+  assert.equal(waRes.shopeeOrder.id, 'shp-182047');
+  assert.equal(waRes.shopeeOrder.order_type, 'SPAM_WA');
+  assert.equal(waRes.shopeeOrder.store_name, 'WA');
+  assert.equal(waRes.shopeeOrder.buyer_name, 'Riri (088274471167)');
+  assert.equal(waRes.shopeeOrder.target_link, '+62 878-7948-2436');
+  assert.equal(waRes.shopeeOrder.service_type, 'call & chat');
+  assert.equal(waRes.shopeeOrder.quantity, 10);
+  assert.equal(waRes.shopeeOrder.created_by, 'From Web');
+  assert.equal(waRes.shopeeOrder.status, 'PENDING');
+  assert.match(waRes.shopeeOrder.notes, /Rp20\.000/);
+  assert.equal(waRes.invoiceOrder.id, 'shp-182047');
+  assert.equal(waRes.invoiceOrder.total_price, 20000);
+  assert.equal(waRes.invoiceOrder.created_by, 'From Web');
+
+  const sosmedRes = buildShopeeOrderFromWebCheckout(
+    {
+      id: 'ord-930726',
+      product_id: 'socmed-comment',
+      product_name: 'Manajemen Komentar Sosial Media',
+      buyer_name: '087836777771',
+      phone_number: '087836777771',
+      target_link: 'https://youtu.be/EGG_NsoKrZs',
+      quantity: 20,
+      total_price: 5,
+    },
+    SAMPLE_CATALOG,
+    'REPORT_ALL_SOSMED',
+    'komentar sosmed'
+  );
+
+  assert.equal(sosmedRes.shopeeOrder.id, 'shp-930726');
+  assert.equal(sosmedRes.shopeeOrder.order_type, 'REPORT_ALL_SOSMED');
+  assert.equal(sosmedRes.shopeeOrder.store_name, 'WEB');
+  assert.equal(sosmedRes.shopeeOrder.service_type, 'komentar sosmed');
+  assert.equal(sosmedRes.shopeeOrder.target_link, 'https://youtu.be/EGG_NsoKrZs');
+  assert.equal(sosmedRes.shopeeOrder.created_by, 'From Web');
+  assert.match(sosmedRes.shopeeOrder.notes, /Rp30\.000/);
+  assert.equal(sosmedRes.invoiceOrder.total_price, 30000);
+});
+
+test('buildReportMapFromWebCheckout formats Report Orders row with From Web attribution and server price', () => {
+  const { reportMapOrder, invoiceOrder } = buildReportMapFromWebCheckout(
+    {
+      id: 'ord-551100',
+      product_id: 'gmaps-negative-appeal',
+      product_name: 'Pengajuan Penghapusan Ulasan Negatif Google Maps',
+      buyer_name: 'Budi',
+      phone_number: '081234567890',
+      target_link: 'https://maps.app.goo.gl/test123',
+      notes: 'ulasan spam kompetitor',
+      quantity: 4,
+      total_price: 100,
+    },
+    SAMPLE_CATALOG,
+    'G_MAPS'
+  );
+
+  assert.equal(reportMapOrder.id, 'rep-551100');
+  assert.equal(reportMapOrder.service_type, 'G_MAPS');
+  assert.equal(reportMapOrder.slot, 4);
+  assert.equal(reportMapOrder.client_name, 'Budi (081234567890)');
+  assert.equal(reportMapOrder.maps_link, 'https://maps.app.goo.gl/test123');
+  assert.equal(reportMapOrder.created_by, 'From Web');
+  assert.equal(reportMapOrder.status, 'PENDING');
+  assert.equal(reportMapOrder.payment_status, 'UNPAID');
+  assert.match(reportMapOrder.notes, /Rp100\.000/);
+  assert.equal(invoiceOrder.id, 'rep-551100');
+  assert.equal(invoiceOrder.total_price, 100000);
 });
 
 test('formatOrderInputerLabel displays From Web cleanly without diinput oleh prefix', () => {

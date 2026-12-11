@@ -47,7 +47,9 @@ import {
   SpreadsheetTabPreference,
 } from './server/reportSosmedImport';
 import {
+  buildReportMapFromWebCheckout,
   buildReviewOrderFromWebCheckout,
+  buildShopeeOrderFromWebCheckout,
   classifyWebCheckoutTarget,
   createSupabaseWebOrderAdapter,
   createWebOrdersStore,
@@ -1071,6 +1073,108 @@ app.post('/api/orders', async (req, res) => {
         if (!db.maps_orders) db.maps_orders = db.maps_reviews ? [...db.maps_reviews] : [];
         db.maps_orders.push({ ...mapsOrder, order_kind: 'REVIEW' });
         if (db.maps_reviews) db.maps_reviews.push({ ...mapsOrder, order_kind: 'REVIEW' });
+        writeDatabase(db);
+      }
+
+      return res.status(201).json(invoiceOrder);
+    }
+
+    if (routing.destination === 'shopee_orders' && routing.shopeeOrderType) {
+      const { shopeeOrder, invoiceOrder } = buildShopeeOrderFromWebCheckout(
+        req.body,
+        catalogProducts,
+        routing.shopeeOrderType,
+        routing.serviceType || (routing.shopeeOrderType === 'SPAM_WA' ? 'call & chat' : 'report sosmed')
+      );
+
+      let insertedInSupabase = false;
+      let lastSupabaseError: string | null = null;
+      if (supabase && !serverSupabaseFailed) {
+        for (const tbl of ['shopee_orders', 'shopee-orders']) {
+          try {
+            const { data, error } = await supabase
+              .from(tbl)
+              .insert([shopeeOrder])
+              .select()
+              .single();
+            if (!error && data) {
+              clearServerSupabaseCache('shopee_orders');
+              clearServerSupabaseCache('shopee-orders');
+              insertedInSupabase = true;
+              break;
+            }
+            if (error) {
+              if (isSupabaseQuotaError(error)) {
+                serverSupabaseFailed = true;
+                break;
+              }
+              lastSupabaseError = error.message;
+            }
+          } catch (err: any) {
+            if (isSupabaseQuotaError(err)) {
+              serverSupabaseFailed = true;
+              break;
+            }
+            lastSupabaseError = err?.message || String(err);
+          }
+        }
+      }
+
+      if (!insertedInSupabase) {
+        if (supabase && !serverSupabaseFailed && lastSupabaseError) {
+          throw new Error(`Gagal menyimpan pesanan WA/Sosmed ke server: ${lastSupabaseError}`);
+        }
+        const db = readDatabase();
+        if (!db.shopee_orders) db.shopee_orders = [];
+        db.shopee_orders.push(shopeeOrder);
+        writeDatabase(db);
+      }
+
+      return res.status(201).json(invoiceOrder);
+    }
+
+    if (routing.destination === 'report_maps') {
+      const { reportMapOrder, invoiceOrder } = buildReportMapFromWebCheckout(
+        req.body,
+        catalogProducts,
+        routing.serviceType || 'G_MAPS'
+      );
+
+      let insertedInSupabase = false;
+      let lastSupabaseError: string | null = null;
+      if (supabase && !serverSupabaseFailed) {
+        try {
+          const { data, error } = await supabase
+            .from('report_maps')
+            .insert([reportMapOrder])
+            .select()
+            .single();
+          if (!error && data) {
+            clearServerSupabaseCache('report_maps');
+            insertedInSupabase = true;
+          } else if (error) {
+            if (isSupabaseQuotaError(error)) {
+              serverSupabaseFailed = true;
+            } else {
+              lastSupabaseError = error.message;
+            }
+          }
+        } catch (err: any) {
+          if (isSupabaseQuotaError(err)) {
+            serverSupabaseFailed = true;
+          } else {
+            lastSupabaseError = err?.message || String(err);
+          }
+        }
+      }
+
+      if (!insertedInSupabase) {
+        if (supabase && !serverSupabaseFailed && lastSupabaseError) {
+          throw new Error(`Gagal menyimpan pesanan Report Maps ke server: ${lastSupabaseError}`);
+        }
+        const db = readDatabase();
+        if (!db.report_maps) db.report_maps = [];
+        db.report_maps.push(reportMapOrder);
         writeDatabase(db);
       }
 
